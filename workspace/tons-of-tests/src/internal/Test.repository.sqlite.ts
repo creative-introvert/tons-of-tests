@@ -828,8 +828,8 @@ export const makeTestRepository = Effect.fnUntraced(function* (
         listVariantBaselines,
         getTestResultsStream,
         withTestRun,
-        withStats: use =>
-            withStats(use).pipe(
+        withStats: (use, options) =>
+            withStats(use, options).pipe(
                 Effect.provideService(SqlClient.SqlClient, cache),
             ),
         insertTestResult: (result, run, schemas) =>

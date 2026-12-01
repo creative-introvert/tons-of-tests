@@ -367,19 +367,36 @@ const executeAll = <I, O, T, E, R, A = O, B = T>(
     );
 };
 
+type StatsAcc = {
+    timesByTestCaseHash: Map<string, number>;
+    counts: Map<string, number>;
+};
+
+const emptyStatsAcc = (): StatsAcc => ({
+    timesByTestCaseHash: new Map(),
+    counts: new Map(Object.entries(Stats.empty().counts)),
+});
+
 type FoldAcc<I, O, T> = {
     testResultsByKey: Record<string, TestResult<I, O, T>>;
     testResultKeys: string[];
-    timesByTestCaseHash: Map<string, number>;
-    counts: Map<string, number>;
+    stats: StatsAcc;
+    statsByKey: Map<string, StatsAcc>;
 };
 
 const emptyAcc = <I, O, T>(): FoldAcc<I, O, T> => ({
     testResultsByKey: {},
     testResultKeys: [],
-    timesByTestCaseHash: new Map(),
-    counts: new Map(Object.entries(Stats.empty().counts)),
+    stats: emptyStatsAcc(),
+    statsByKey: new Map(),
 });
+
+const countResult = (acc: StatsAcc, r: TestResult) => {
+    if (!acc.timesByTestCaseHash.has(r.hashTestCase)) {
+        acc.timesByTestCaseHash.set(r.hashTestCase, r.timeMillis);
+    }
+    acc.counts.set(r.label, (acc.counts.get(r.label) ?? 0) + 1);
+};
 
 const appendResult = <I, O, T>(
     acc: FoldAcc<I, O, T>,
@@ -388,17 +405,17 @@ const appendResult = <I, O, T>(
     const key = resultKey(r);
     acc.testResultsByKey[key] = r;
     acc.testResultKeys.push(key);
-    if (!acc.timesByTestCaseHash.has(r.hashTestCase)) {
-        acc.timesByTestCaseHash.set(r.hashTestCase, r.timeMillis);
+    countResult(acc.stats, r);
+    let group = acc.statsByKey.get(r.key);
+    if (group === undefined) {
+        group = emptyStatsAcc();
+        acc.statsByKey.set(r.key, group);
     }
-    acc.counts.set(r.label, (acc.counts.get(r.label) ?? 0) + 1);
+    countResult(group, r);
     return acc;
 };
 
-const finish = <I, O, T>(
-    testRun: TestRun,
-    acc: FoldAcc<I, O, T>,
-): TestRunResults<I, O, T> => {
+const finishStats = (acc: StatsAcc): Stats => {
     const times = [...acc.timesByTestCaseHash.values()];
     let timeSum = 0;
     let timeMin = Number.POSITIVE_INFINITY;
@@ -409,7 +426,7 @@ const finish = <I, O, T>(
         if (time > timeMax) timeMax = time;
     }
     const counts = Object.fromEntries(acc.counts);
-    const stats = new Stats({
+    return new Stats({
         counts,
         total: Object.values(counts).reduce((sum, n) => sum + n, 0),
         testCases: acc.timesByTestCaseHash.size,
@@ -423,12 +440,24 @@ const finish = <I, O, T>(
         timeMax: times.length > 0 ? Option.some(timeMax) : Option.none(),
         timeMedian: median(times),
     });
+};
+
+const finish = <I, O, T>(
+    testRun: TestRun,
+    acc: FoldAcc<I, O, T>,
+): TestRunResults<I, O, T> => {
     return {
         ...testRun,
         testResultsByKey: acc.testResultsByKey,
         testResultKeys: acc.testResultKeys,
-        testCaseHashes: [...acc.timesByTestCaseHash.keys()],
-        stats,
+        testCaseHashes: [...acc.stats.timesByTestCaseHash.keys()],
+        stats: finishStats(acc.stats),
+        statsByKey: new Map(
+            Array.from(acc.statsByKey, ([key, group]) => [
+                key,
+                finishStats(group),
+            ]),
+        ),
     };
 };
 

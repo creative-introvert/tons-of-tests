@@ -779,6 +779,7 @@ t.describe('runCollectRecord', () => {
                 store: run.store,
                 state: run.state,
                 stats: Stats.empty(),
+                statsByKey: new Map(),
                 testCaseHashes: [],
                 testResultsByKey: {},
                 testResultKeys: [],

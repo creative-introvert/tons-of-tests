@@ -174,6 +174,8 @@ export type TestRunResults<I = unknown, O = unknown, T = unknown> = TestRun & {
     /** Distinct case hashes, in display order. */
     testCaseHashes: string[];
     stats: Stats;
+    /** Statistics for each visible evaluation key, in first-seen order. */
+    statsByKey: ReadonlyMap<string, Stats>;
 };
 
 export type Diff = {

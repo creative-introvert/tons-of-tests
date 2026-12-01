@@ -218,10 +218,12 @@ const prepareRunReport = Effect.fn('TestRun.savedReport')(function* <
                     ...summary,
                     run: to,
                     stats,
+                    statsByKey: yield* currentStats.statsByKey,
                     previousStats: Option.map(from, () => before),
                 };
             }),
         ),
+        {byKey: true},
     );
 });
 

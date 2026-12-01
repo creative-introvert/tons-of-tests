@@ -25,17 +25,23 @@ type Collector = Parameters<Parameters<TestRepositoryShape['withStats']>[0]>[0];
 
 export const withStats = Effect.fnUntraced(function* <A, E, R>(
     use: (collector: Collector) => Effect.Effect<A, E, R>,
+    options?: {byKey: boolean},
 ) {
     const sql = yield* SqlClient.SqlClient;
     const [{name}] = yield* decodeName(
         yield* sql`SELECT 'tots_stats_' || lower(hex(randomblob(16))) AS name;`,
     );
     return yield* Effect.acquireUseRelease(
-        sql`CREATE TEMP TABLE ${sql(name)} (hashTestCase TEXT PRIMARY KEY, timeMillis REAL NOT NULL);`,
+        sql`CREATE TEMP TABLE ${sql(name)} (
+            evaluationKey TEXT NOT NULL, hashTestCase TEXT NOT NULL, timeMillis REAL NOT NULL,
+            PRIMARY KEY (evaluationKey, hashTestCase)
+        );`,
         () =>
             Effect.gen(function* () {
-                yield* sql`CREATE INDEX ${sql(`${name}_time`)} ON ${sql(name)} (timeMillis);`;
+                yield* sql`CREATE INDEX ${sql(`${name}_time`)} ON ${sql(name)} (evaluationKey, timeMillis);`;
+                // Evaluation keys are non-empty, so the empty key can hold the run total.
                 const counts = new Map(Object.entries(Stats.empty().counts));
+                const countsByKey = new Map<string, Map<string, number>>();
                 const add: Collector['add'] = Effect.fnUntraced(
                     function* (results) {
                         for (
@@ -48,29 +54,50 @@ export const withStats = Effect.fnUntraced(function* <A, E, R>(
                             const caseTimes = A.map(
                                 batch,
                                 ({hashTestCase, timeMillis}) => ({
+                                    evaluationKey: '',
                                     hashTestCase,
                                     timeMillis,
                                 }),
                             );
+                            if (options?.byKey) {
+                                for (const result of batch) {
+                                    caseTimes.push({
+                                        evaluationKey: result.key,
+                                        hashTestCase: result.hashTestCase,
+                                        timeMillis: result.timeMillis,
+                                    });
+                                }
+                            }
                             yield* sql`
-                            INSERT INTO ${sql(name)} ${sql.insert(caseTimes)}
-                            ON CONFLICT(hashTestCase) DO NOTHING;
-                        `;
-                            for (const result of batch) {
-                                counts.set(
-                                    result.label,
-                                    (counts.get(result.label) ?? 0) + 1,
-                                );
+                                INSERT INTO ${sql(name)} ${sql.insert(caseTimes)}
+                                ON CONFLICT(evaluationKey, hashTestCase) DO NOTHING;
+                            `;
+                            for (const {key, label} of batch) {
+                                counts.set(label, (counts.get(label) ?? 0) + 1);
+                                if (options?.byKey) {
+                                    let group = countsByKey.get(key);
+                                    if (group === undefined) {
+                                        group = new Map(
+                                            Object.entries(Stats.empty().counts),
+                                        );
+                                        countsByKey.set(key, group);
+                                    }
+                                    group.set(label, (group.get(label) ?? 0) + 1);
+                                }
                             }
                         }
                     },
                 );
-                const stats = Effect.gen(function* () {
-                    const totals = Object.fromEntries(counts);
+                const readStats = Effect.fnUntraced(function* (
+                    evaluationKey: string,
+                    labelCounts: ReadonlyMap<string, number>,
+                ) {
+                    const totals = Object.fromEntries(labelCounts);
                     const [times] = yield* decodeTimes(
                         yield* sql`
                         SELECT COUNT(*) AS count, AVG(timeMillis) AS mean,
-                            MIN(timeMillis) AS min, MAX(timeMillis) AS max FROM ${sql(name)};
+                            MIN(timeMillis) AS min, MAX(timeMillis) AS max FROM ${sql(name)}
+                        WHERE evaluationKey = ${evaluationKey};
                     `,
                     );
                     const middle =
@@ -78,7 +105,7 @@ export const withStats = Effect.fnUntraced(function* <A, E, R>(
                             ? []
                             : yield* decodeMedian(
                                   yield* sql`
-                        SELECT timeMillis FROM ${sql(name)} ORDER BY timeMillis
+                        SELECT timeMillis FROM ${sql(name)} WHERE evaluationKey = ${evaluationKey} ORDER BY timeMillis
                         LIMIT ${2 - (times.count % 2)} OFFSET ${Math.floor((times.count - 1) / 2)};
                     `,
                               );
@@ -105,7 +132,18 @@ export const withStats = Effect.fnUntraced(function* <A, E, R>(
                                   ),
                     });
                 });
-                return yield* use({add, stats});
+                const statsByKey = Effect.gen(function* () {
+                    const groups = new Map<string, Stats>();
+                    for (const [key, labels] of countsByKey) {
+                        groups.set(key, yield* readStats(key, labels));
+                    }
+                    return groups;
+                });
+                return yield* use({
+                    add,
+                    stats: readStats('', counts),
+                    statsByKey,
+                });
             }),
         () => sql`DROP TABLE ${sql(name)};`.pipe(Effect.asVoid),
     );

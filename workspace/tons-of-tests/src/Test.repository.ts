@@ -23,10 +23,12 @@ export {TestRun} from './TestRun.js';
 type StatsCollector = {
     add: (
         results: ReadonlyArray<
-            Pick<TestResult, 'hashTestCase' | 'label' | 'timeMillis'>
+            Pick<TestResult, 'hashTestCase' | 'key' | 'label' | 'timeMillis'>
         >,
     ) => Effect.Effect<void, RepositoryError>;
     stats: Effect.Effect<Stats, RepositoryError>;
+    /** In first-seen order; populated when `byKey` is requested. */
+    statsByKey: Effect.Effect<ReadonlyMap<string, Stats>, RepositoryError>;
 };
 
 /**
@@ -71,6 +73,7 @@ export type TestRepositoryShape = {
      */
     withStats: <A, E, R>(
         use: (collector: StatsCollector) => Effect.Effect<A, E, R>,
+        options?: {byKey: boolean},
     ) => Effect.Effect<A, E | RepositoryError, R>;
     /**
      * Replace the latest cached attempt with a new `Running` attempt and call

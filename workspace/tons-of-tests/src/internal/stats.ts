@@ -92,13 +92,16 @@ export const showStats = <I, O, T>({
     displayConfig,
     selectColumns,
 }: {
-    testRun: Pick<TestRunResults<I, O, T>, 'stats'>;
+    testRun: Pick<TestRunResults<I, O, T>, 'stats'> &
+        Partial<Pick<TestRunResults<I, O, T>, 'statsByKey'>>;
     /** Include labels from the other side of a comparison, showing absent counts as zero. */
     previousStats?: Stats | undefined;
     displayConfig?: Partial<DisplayConfig> | undefined;
     selectColumns?: StatsColumnNames[];
 }): string => {
     const cfg = {...makeDefault(), ...displayConfig};
+    const groups = testRun.statsByKey;
+    const showKeys = groups !== undefined;
 
     const selected: StatsColumnNames[] = selectColumns ?? [
         'testCases',
@@ -115,6 +118,7 @@ export const showStats = <I, O, T>({
     const metricHeaders = columns
         .filter(column => selected.includes(column.name))
         .map(column => column.label);
+    if (showKeys) metricHeaders.push('key');
     const _columns = selected.flatMap((name): StatsColumn[] => {
         if (name.startsWith('count:')) {
             const label = name.slice(6);
@@ -132,33 +136,36 @@ export const showStats = <I, O, T>({
     });
     if (_columns.length === 0) return '';
 
-    const row: [string, string[]][] = _columns.map(({label, make}) => [
-        label,
-        make({stats: testRun.stats}),
-    ]);
-
-    const columnWidths = _columns.map((m, i) =>
-        Math.max(
-            m.label.length,
-            ...row[i][1].map(s => colors.unstyle(s).length),
+    const makeRow = (key: string, stats: Stats) => {
+        const row: [string, string[]][] = _columns.map(({label, make}) => [
+            label,
+            make({stats}),
+        ]);
+        if (showKeys) row.unshift(['key', [key]]);
+        return row;
+    };
+    const rows = Array.from(groups ?? [], ([key, stats]) =>
+        makeRow(JSON.stringify(key).slice(1, -1), stats),
+    );
+    const total = makeRow('Total', testRun.stats);
+    const headers = total.map(([label]) => ({label}));
+    const widths = total.map(([label, [value]], index) =>
+        rows.reduce(
+            (width, row) =>
+                Math.max(width, colors.unstyle(row[index][1][0]).length),
+            Math.max(label.length, colors.unstyle(value).length),
         ),
     );
-
-    const header = showHeader(cfg, columnWidths, _columns);
-    let s = '';
-    s += showTitle(cfg, columnWidths, colors.bold('STATS'));
-    s += header;
-    s += showBorder(cfg, columnWidths, 'middle');
-
-    const height = row[0][1].length;
-    s += showRow(cfg, row, columnWidths, height);
-
-    s += showBorder(cfg, columnWidths, 'middle');
-
-    s += header;
-    s += showBorder(cfg, columnWidths, 'bottom');
-
-    return s;
+    const separator = showBorder(cfg, widths, 'middle');
+    return (
+        showTitle(cfg, widths, colors.bold('STATS')) +
+        showHeader(cfg, widths, headers) +
+        separator +
+        rows.map(row => showRow(cfg, row, widths, 1)).join('') +
+        (rows.length > 0 ? separator : '') +
+        showRow(cfg, total, widths, 1) +
+        showBorder(cfg, widths, 'bottom')
+    );
 };
 
 /** Missing baselines have no metrics; completed empty runs have zero counts. */
