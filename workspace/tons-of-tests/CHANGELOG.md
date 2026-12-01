@@ -1,5 +1,11 @@
 # @creative-introvert/tons-of-tests
 
+## 3.0.0-rc.5
+
+### Minor Changes
+
+- Feat: Stats by key.
+
 ## 3.0.0-rc.4
 
 ### Patch Changes

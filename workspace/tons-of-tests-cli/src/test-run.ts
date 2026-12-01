@@ -151,78 +151,81 @@ const prepareRunReport = Effect.fn('TestRun.savedReport')(function* <
         : repository
               .getTestResultsStream(to, config.testSuite.schemas)
               .pipe(Stream.map(to => ({_tag: 'OnlyTo' as const, to})));
-    return yield* repository.withStats(currentStats =>
-        repository.withStats(previousStats =>
-            Effect.gen(function* () {
-                const rows = comparisons.pipe(
-                    Stream.filter(row => {
-                        if (mode === 'summarize' && row._tag === 'OnlyFrom')
-                            return false;
-                        if (
-                            mode === 'diff' &&
-                            row._tag === 'Matched' &&
-                            !row.changed
-                        )
-                            return false;
-                        return matchesFilters(
-                            row._tag === 'OnlyFrom' ? row.from : row.to,
-                            filters,
-                        );
-                    }),
-                    Stream.grouped(50),
-                    Stream.tap(rows =>
-                        Effect.gen(function* () {
-                            yield* currentStats.add(
-                                rows.flatMap(row =>
-                                    row._tag === 'OnlyFrom' ? [] : [row.to],
-                                ),
-                            );
-                            yield* previousStats.add(
-                                rows.flatMap(row =>
-                                    row._tag === 'OnlyTo' ? [] : [row.from],
-                                ),
+    return yield* repository.withStats(
+        currentStats =>
+            repository.withStats(previousStats =>
+                Effect.gen(function* () {
+                    const rows = comparisons.pipe(
+                        Stream.filter(row => {
+                            if (mode === 'summarize' && row._tag === 'OnlyFrom')
+                                return false;
+                            if (
+                                mode === 'diff' &&
+                                row._tag === 'Matched' &&
+                                !row.changed
+                            )
+                                return false;
+                            return matchesFilters(
+                                row._tag === 'OnlyFrom' ? row.from : row.to,
+                                filters,
                             );
                         }),
-                    ),
-                    Stream.flattenIterable,
-                );
-                const summary =
-                    mode === 'diff'
-                        ? yield* PT.Show.prepareComparison(rows, {
-                              from,
-                              to,
-                              schemas: config.testSuite.schemas,
-                              displayConfig: config.displayConfig,
-                          })
-                        : yield* PT.Show.prepareSummary(
-                              rows.pipe(
-                                  Stream.filter(row => row._tag !== 'OnlyFrom'),
-                                  Stream.map(row => ({
-                                      testResult: row.to,
-                                      previousTestResult:
-                                          row._tag === 'Matched'
-                                              ? Option.some(row.from)
-                                              : Option.none(),
-                                  })),
-                              ),
-                              {
+                        Stream.grouped(50),
+                        Stream.tap(rows =>
+                            Effect.gen(function* () {
+                                yield* currentStats.add(
+                                    rows.flatMap(row =>
+                                        row._tag === 'OnlyFrom' ? [] : [row.to],
+                                    ),
+                                );
+                                yield* previousStats.add(
+                                    rows.flatMap(row =>
+                                        row._tag === 'OnlyTo' ? [] : [row.from],
+                                    ),
+                                );
+                            }),
+                        ),
+                        Stream.flattenIterable,
+                    );
+                    const summary =
+                        mode === 'diff'
+                            ? yield* PT.Show.prepareComparison(rows, {
+                                  from,
+                                  to,
                                   schemas: config.testSuite.schemas,
-                                  suite: to.name,
                                   displayConfig: config.displayConfig,
-                                  hasPrevious: Option.isSome(from),
-                              },
-                          );
-                const stats = yield* currentStats.stats;
-                const before = yield* previousStats.stats;
-                return {
-                    ...summary,
-                    run: to,
-                    stats,
-                    statsByKey: yield* currentStats.statsByKey,
-                    previousStats: Option.map(from, () => before),
-                };
-            }),
-        ),
+                              })
+                            : yield* PT.Show.prepareSummary(
+                                  rows.pipe(
+                                      Stream.filter(
+                                          row => row._tag !== 'OnlyFrom',
+                                      ),
+                                      Stream.map(row => ({
+                                          testResult: row.to,
+                                          previousTestResult:
+                                              row._tag === 'Matched'
+                                                  ? Option.some(row.from)
+                                                  : Option.none(),
+                                      })),
+                                  ),
+                                  {
+                                      schemas: config.testSuite.schemas,
+                                      suite: to.name,
+                                      displayConfig: config.displayConfig,
+                                      hasPrevious: Option.isSome(from),
+                                  },
+                              );
+                    const stats = yield* currentStats.stats;
+                    const before = yield* previousStats.stats;
+                    return {
+                        ...summary,
+                        run: to,
+                        stats,
+                        statsByKey: yield* currentStats.statsByKey,
+                        previousStats: Option.map(from, () => before),
+                    };
+                }),
+            ),
         {byKey: true},
     );
 });

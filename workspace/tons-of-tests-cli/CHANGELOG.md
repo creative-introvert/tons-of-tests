@@ -1,5 +1,16 @@
 # @creative-introvert/tons-of-tests-cli
 
+## 3.0.0-rc.5
+
+### Minor Changes
+
+- Feat: Stats by key.
+
+### Patch Changes
+
+- Updated dependencies
+  - @creative-introvert/tons-of-tests@3.0.0-rc.5
+
 ## 3.0.0-rc.4
 
 ### Patch Changes

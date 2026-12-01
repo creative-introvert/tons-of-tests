@@ -78,11 +78,16 @@ export const withStats = Effect.fnUntraced(function* <A, E, R>(
                                     let group = countsByKey.get(key);
                                     if (group === undefined) {
                                         group = new Map(
-                                            Object.entries(Stats.empty().counts),
+                                            Object.entries(
+                                                Stats.empty().counts,
+                                            ),
                                         );
                                         countsByKey.set(key, group);
                                     }
-                                    group.set(label, (group.get(label) ?? 0) + 1);
+                                    group.set(
+                                        label,
+                                        (group.get(label) ?? 0) + 1,
+                                    );
                                 }
                             }
                         }
