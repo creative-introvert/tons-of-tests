@@ -134,10 +134,12 @@ if (testResult.evaluation === 'ageError') {
       readonly result: A;
       readonly expected: B;
       readonly label: Label;
-      readonly score?: number;
+      readonly score?: number | undefined;
   };
   ```
 
+- A `score` of `undefined` means no score. Then `evaluate` can write `score: hasScore ? x : undefined`, which
+  `exactOptionalPropertyTypes` would reject for `score?: number`.
 - `label` stays required. That keeps one result shape. A suite that only cares about numbers still returns a label.
 - The user decides what a score means, for example the absolute error between `result` and `expected`.
 - `evaluate` returns an `Effect`. Scoring often has to call something, for example an LLM that judges the output:
