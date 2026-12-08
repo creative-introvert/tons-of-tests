@@ -16,7 +16,19 @@ import {
 
 const numberSchemas = {
     testCase: {input: Schema.Finite, expected: Schema.Finite},
-    evaluation: {result: Schema.Finite, expected: Schema.Finite},
+};
+/** Compares the whole number, as the suites did before evaluations. */
+const evaluations = {
+    result: {
+        schemas: {result: Schema.Finite, expected: Schema.Finite},
+        evaluate: (output: number, expected: number) =>
+            Effect.succeed({
+                result: output,
+                expected,
+                label: output === expected ? 'TP' : 'FP',
+            }),
+        aggregates: [PT.Classify.precision()] as const,
+    },
 };
 
 class Multiplier extends Context.Service<
@@ -58,6 +70,7 @@ t.describe('CLI.effect', () => {
                 testSuite: {
                     name: 'cli-effect-deps',
                     schemas: numberSchemas,
+                    evaluations,
                     testCases,
                     program: (input: number) =>
                         Effect.gen(function* () {
@@ -78,14 +91,14 @@ t.describe('CLI.effect', () => {
 
     t.it.effect.each([
         {
-            description: 'accepts any listed result key',
-            input: ['--keys', 'budget,need'],
+            description: 'accepts any listed evaluation',
+            input: ['--evaluations', 'budget,need'],
             expectedCount: 4,
         },
         {
-            description: 'combines key, label, and case tag filters',
+            description: 'combines evaluation, label, and case tag filters',
             input: [
-                '--keys',
+                '--evaluations',
                 'budget,need',
                 '--labels',
                 'FP',
@@ -103,12 +116,12 @@ t.describe('CLI.effect', () => {
         },
         {
             description: 'accepts any listed label',
-            input: ['--keys', 'budget', '--labels', 'FP,TP'],
+            input: ['--evaluations', 'budget', '--labels', 'FP,TP'],
             expectedCount: 2,
         },
         {
-            description: 'succeeds when no result key matches',
-            input: ['--keys', 'missing'],
+            description: 'succeeds when no result matches',
+            input: ['--labels', 'TN'],
             expectedCount: 0,
         },
     ])('diff $description', ({input, expectedCount}) =>
@@ -130,7 +143,6 @@ t.describe('CLI.effect', () => {
                                 need: Schema.Finite,
                             }),
                         },
-                        evaluation: numberSchemas.evaluation,
                     },
                     testCases: [
                         {input: 'call-1', expected, tags: ['enterprise', 'de']},
@@ -138,24 +150,30 @@ t.describe('CLI.effect', () => {
                     ],
                     program: (_: string) =>
                         Effect.succeed({budget: 80, need: 2}),
-                    evaluate: (
-                        result: typeof expected,
-                        target: typeof expected,
-                    ) =>
-                        [
+                    evaluations: Object.fromEntries(
+                        (['budget', 'need'] as const).map(field => [
+                            field,
                             {
-                                key: 'budget',
-                                result: result.budget,
-                                expected: target.budget,
-                                label: classify(result.budget, target.budget),
+                                schemas: {
+                                    result: Schema.Finite,
+                                    expected: Schema.Finite,
+                                },
+                                evaluate: (
+                                    output: typeof expected,
+                                    target: typeof expected,
+                                ) =>
+                                    Effect.succeed({
+                                        result: output[field],
+                                        expected: target[field],
+                                        label: classify(
+                                            output[field],
+                                            target[field],
+                                        ),
+                                    }),
+                                aggregates: [PT.Classify.precision()] as const,
                             },
-                            {
-                                key: 'need',
-                                result: result.need,
-                                expected: target.need,
-                                label: classify(result.need, target.need),
-                            },
-                        ] as const,
+                        ]),
+                    ),
                 },
             };
 
@@ -188,6 +206,7 @@ t.describe('CLI.effect', () => {
                 testSuite: {
                     name: 'cli-effect-diff-non-empty',
                     schemas: numberSchemas,
+                    evaluations,
                     testCases: [{input: 1, expected: 2}],
                     program: (input: number) => Effect.succeed(input + 1),
                 },
@@ -211,6 +230,7 @@ t.describe('CLI.effect', () => {
                 testSuite: {
                     name: 'invalid-cli-labels',
                     schemas: numberSchemas,
+                    evaluations,
                     testCases: [{input: 1, expected: 1}],
                     program: (n: number) =>
                         Ref.update(hits, n => n + 1).pipe(Effect.as(n)),
@@ -237,6 +257,7 @@ t.it.effect(
                 testSuite: {
                     name: 'baseline-helper',
                     schemas: numberSchemas,
+                    evaluations,
                     testCases: [{input: 1, expected: 1}],
                     variants: {
                         A: {program: (input: number) => Effect.succeed(input)},
@@ -325,6 +346,7 @@ t.it.effect.each([
             testSuite: {
                 name: 'same-file',
                 schemas: numberSchemas,
+                evaluations,
                 testCases: [{input: 1, expected: 1}],
                 program: () =>
                     Effect.die('Path validation must happen before execution.'),
@@ -356,6 +378,7 @@ t.it.effect('isolates snapshot paths and suites within one cache file', () =>
             testSuite: {
                 name,
                 schemas: numberSchemas,
+                evaluations,
                 testCases: [{input: 0, expected: 0}],
                 program: () =>
                     Effect.sync(() => {
@@ -389,7 +412,7 @@ t.it.effect('isolates snapshot paths and suites within one cache file', () =>
                 return yield* repository
                     .getTestResultsStream(
                         Option.getOrThrow(run),
-                        config.testSuite.schemas,
+                        config.testSuite,
                     )
                     .pipe(Stream.runCollect);
             }).pipe(Effect.provide(buildLayer(config)));
@@ -413,7 +436,12 @@ class Cases extends Context.Service<Cases, {readonly value: number}>()(
     'Cases',
 ) {}
 
+class Judge extends Context.Service<Judge, {readonly value: number}>()(
+    'Judge',
+) {}
+
 const failureA = {_tag: 'FailureA'} as const;
+const failureJudge = {_tag: 'FailureJudge'} as const;
 const failureB = {_tag: 'FailureB'} as const;
 const failureCases = {_tag: 'FailureCases'} as const;
 const typedCases = Stream.fromEffect(
@@ -444,7 +472,7 @@ type LibraryError =
     | CliError
     | PT.Error.RepositoryError;
 t.it(
-    'preserves all program and case-stream channels in inline CLI suites',
+    'preserves all program, case-stream, and evaluate channels in inline CLI suites',
     () => {
         const annotated: Config<number, number, number> = {
             dbPath: ':memory:',
@@ -452,6 +480,7 @@ t.it(
             testSuite: {
                 name: 'annotated',
                 schemas: numberSchemas,
+                evaluations,
                 testCases: [{input: 1, expected: 1}],
                 program: (input: number) => Effect.succeed(input),
             },
@@ -467,6 +496,7 @@ t.it(
                 testSuite: {
                     name: 'typed-default-variants',
                     schemas: numberSchemas,
+                    evaluations,
                     testCases: typedCases,
                     variants: {A: {program: programA}, B: {program: programB}},
                 },
@@ -500,14 +530,27 @@ t.it(
                             ),
                     },
                 },
-                evaluate: (output, expected) => [
-                    {
-                        key: 'answer',
-                        result: output.answer,
-                        expected,
-                        label: 'TP',
+                evaluations: {
+                    judged: {
+                        schemas: {
+                            result: Schema.Finite,
+                            expected: Schema.Finite,
+                        },
+                        evaluate: (output, expected) =>
+                            Effect.gen(function* () {
+                                const judge = yield* Judge;
+                                if (judge.value < 0)
+                                    return yield* Effect.fail(failureJudge);
+                                return {
+                                    result: output.read(),
+                                    expected,
+                                    label: 'TP',
+                                    score: judge.value,
+                                };
+                            }),
+                        aggregates: [PT.Score.mean()],
                     },
-                ],
+                },
             },
         });
         const defaultSingle = cliEffect({
@@ -516,6 +559,7 @@ t.it(
             testSuite: {
                 name: 'typed-default-single',
                 schemas: numberSchemas,
+                evaluations,
                 testCases: typedCases,
                 program: programA,
             },
@@ -529,14 +573,21 @@ t.it(
                 testCases: typedCases,
                 program: (input: number) =>
                     programA(input).pipe(Effect.map(answer => ({answer}))),
-                evaluate: (output, expected) => [
-                    {
-                        key: 'answer',
-                        result: output.answer,
-                        expected,
-                        label: 'TP',
+                evaluations: {
+                    answer: {
+                        schemas: {
+                            result: Schema.Finite,
+                            expected: Schema.Finite,
+                        },
+                        evaluate: (output, expected) =>
+                            Effect.succeed({
+                                result: output.answer,
+                                expected,
+                                label: 'TP',
+                            }),
+                        aggregates: [PT.Classify.precision()],
                     },
-                ],
+                },
             },
         });
         const emptyDefault = cliEffect({
@@ -545,6 +596,7 @@ t.it(
             testSuite: {
                 name: 'typed-empty-default',
                 schemas: numberSchemas,
+                evaluations,
                 testCases: typedCases,
                 variants: {},
             },
@@ -557,9 +609,21 @@ t.it(
                 schemas: numberSchemas,
                 testCases: typedCases,
                 variants: {},
-                evaluate: (output: number, expected) => [
-                    {key: 'answer', result: output, expected, label: 'TP'},
-                ],
+                evaluations: {
+                    answer: {
+                        schemas: {
+                            result: Schema.Finite,
+                            expected: Schema.Finite,
+                        },
+                        evaluate: (output: number, expected) =>
+                            Effect.succeed({
+                                result: output,
+                                expected,
+                                label: 'TP',
+                            }),
+                        aggregates: [PT.Classify.precision()],
+                    },
+                },
             },
         });
         type Failures = typeof failureA | typeof failureB | typeof failureCases;
@@ -570,10 +634,10 @@ t.it(
             ProgramA | ProgramB | Cases
         >();
         t.expectTypeOf<Effect.Error<typeof customVariants>>().toEqualTypeOf<
-            LibraryError | Failures
+            LibraryError | Failures | typeof failureJudge
         >();
         t.expectTypeOf<Effect.Services<typeof customVariants>>().toEqualTypeOf<
-            ProgramA | ProgramB | Cases
+            ProgramA | ProgramB | Cases | Judge
         >();
         t.expectTypeOf<Effect.Error<typeof defaultSingle>>().toEqualTypeOf<
             LibraryError | typeof failureA | typeof failureCases

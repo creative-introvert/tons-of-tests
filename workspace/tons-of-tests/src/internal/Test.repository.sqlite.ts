@@ -19,7 +19,8 @@ import {SecureRandom} from 'effect/crypto';
 import {SqlClient} from 'effect/sql';
 import type {PlatformError} from 'effect/PlatformError';
 
-import type {TestResult} from '../Test.js';
+import {LabelSchema} from '../Label.js';
+import type {TestResult, TestResultOf} from '../Test.js';
 import type {
     TestRepositoryShape,
     TestResultSchemas,
@@ -33,13 +34,11 @@ import {
     TestRunNotCreated,
     TestRunNotFound,
 } from '../RepositoryError.js';
-import {LabelSchema} from './Classify.js';
 import {
     checkFormat,
     initializeSchema,
     tables,
 } from './test-repository-schema.js';
-import {withStats} from './test-result-stats.js';
 import {makeResultCodec, stringifyJson} from './Test.serialization.js';
 
 export {tables} from './test-repository-schema.js';
@@ -52,11 +51,12 @@ export class TestRepositoryStorage extends Context.Service<
 export const TestResultStorage = Schema.Struct({
     id: Schema.String,
     hashTestCase: Schema.String,
-    key: Schema.String,
+    evaluation: Schema.String,
     input: Schema.fromJsonString(Schema.Json),
     result: Schema.fromJsonString(Schema.Json),
     expected: Schema.fromJsonString(Schema.Json),
     label: LabelSchema,
+    score: Schema.NullOr(Schema.Finite),
 });
 const StoredResult = Schema.Struct({
     ...TestResultStorage.fields,
@@ -64,9 +64,8 @@ const StoredResult = Schema.Struct({
     result: Schema.String,
     expected: Schema.String,
     ordering: Schema.Int,
-    resultOrdering: Schema.Int,
+    evaluationOrdering: Schema.Int,
     tags: Schema.fromJsonString(Schema.Array(Schema.String)),
-    timeMillis: Schema.Finite,
 });
 const RawResult = StoredResult.mapFields(fields => ({
     ...fields,
@@ -106,6 +105,10 @@ const openClient = (options: Sqlite.SqliteClient.SqliteClientConfig) =>
     Layer.build(Sqlite.SqliteClient.layer(options)).pipe(
         Effect.map(Context.get(SqlClient.SqlClient)),
     );
+
+type PageCursor = Pick<TestResult, 'ordering' | 'id'> & {
+    readonly evaluationOrdering: number;
+};
 
 type Options = {
     readonly dbPath: string;
@@ -332,11 +335,12 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                 A.map(rows, row => ({
                     id: row.id,
                     hashTestCase: row.hashTestCase,
-                    key: row.key,
+                    evaluation: row.evaluation,
                     input: row.input,
                     result: row.result,
                     expected: row.expected,
                     label: row.label,
+                    score: row.score,
                 })),
             )} ON CONFLICT(id) DO NOTHING;
         `;
@@ -346,27 +350,29 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                     testRun: runId,
                     testResult: row.id,
                     ordering: row.ordering,
-                    resultOrdering: row.resultOrdering,
-                    timeMillis: row.timeMillis,
+                    evaluationOrdering: row.evaluationOrdering,
                     tags: row.tags,
                 })),
             )} ON CONFLICT(testRun, testResult) DO UPDATE SET
-                ordering = excluded.ordering, resultOrdering = excluded.resultOrdering,
-                timeMillis = excluded.timeMillis, tags = excluded.tags;
+                ordering = excluded.ordering,
+                evaluationOrdering = excluded.evaluationOrdering, tags = excluded.tags;
         `;
     });
 
-    const insertTestResults = Effect.fnUntraced(function* <I, O, T>(
-        results: ReadonlyArray<TestResult<I, O, T>>,
+    const insertTestResults = Effect.fnUntraced(function* <I>(
+        results: ReadonlyArray<TestResult<I>>,
         run: TestRun,
-        schemas: TestResultSchemas<I, O, T>,
+        suite: TestResultSchemas<I>,
     ) {
         if (run.store !== 'cache') {
             return yield* Effect.die(
                 new Error('Only cached Running attempts accept result writes.'),
             );
         }
-        const codec = makeResultCodec(schemas, run.name);
+        const codec = makeResultCodec(suite, run.name);
+        const evaluationOrderings = new Map(
+            Object.keys(suite.evaluations).map((name, index) => [name, index]),
+        );
         // Fifty rows keep every statement below SQLite's 999-parameter minimum.
         for (
             let offset = 0;
@@ -382,6 +388,10 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                         input: stringifyJson(encoded.input),
                         result: stringifyJson(encoded.result),
                         expected: stringifyJson(encoded.expected),
+                        score: encoded.score ?? null,
+                        // `encode` dies for evaluations the suite does not define.
+                        evaluationOrdering:
+                            evaluationOrderings.get(result.evaluation) ?? -1,
                     });
                 }),
             );
@@ -404,10 +414,10 @@ export const makeTestRepository = Effect.fnUntraced(function* (
     const readResultPage = (
         sql: SqlClient.SqlClient,
         runId: number,
-        after:
-            | Pick<TestResult, 'ordering' | 'resultOrdering' | 'id'>
-            | undefined,
-        matching?: ReadonlyArray<Pick<TestResult, 'hashTestCase' | 'key'>>,
+        after: PageCursor | undefined,
+        matching?: ReadonlyArray<
+            Pick<TestResult, 'hashTestCase' | 'evaluation'>
+        >,
         limit = 100,
     ) => {
         const filter =
@@ -417,41 +427,49 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                   ? sql`1 = 0`
                   : sql.or(
                         matching.map(
-                            key =>
-                                sql`res.hashTestCase = ${key.hashTestCase} AND res.key = ${key.key}`,
+                            match =>
+                                sql`res.hashTestCase = ${match.hashTestCase} AND res.evaluation = ${match.evaluation}`,
                         ),
                     );
-        // CROSS JOIN makes matching batches use the case/key index first.
+        // CROSS JOIN makes matching batches use the case/evaluation index first.
         const from =
             matching === undefined
                 ? sql`${sql(tables.testRunResults)} runres JOIN ${sql(tables.testResults)} res ON res.id = runres.testResult`
                 : sql`${sql(tables.testResults)} res CROSS JOIN ${sql(tables.testRunResults)} runres ON res.id = runres.testResult`;
         return sql`
-            SELECT res.id, res.hashTestCase, res.key, runres.ordering, runres.resultOrdering,
-                res.input, res.result, res.expected, res.label, runres.tags, runres.timeMillis
+            SELECT res.id, res.hashTestCase, res.evaluation, runres.ordering,
+                runres.evaluationOrdering, res.input, res.result, res.expected, res.label,
+                res.score, runres.tags
             FROM ${from}
             WHERE runres.testRun = ${runId} AND ${filter}
                 AND ${
                     after === undefined
                         ? sql`1 = 1`
                         : sql`
-                    (runres.ordering, runres.resultOrdering, runres.testResult) >
-                    (${after.ordering}, ${after.resultOrdering}, ${after.id})`
+                    (runres.ordering, runres.evaluationOrdering, runres.testResult) >
+                    (${after.ordering}, ${after.evaluationOrdering}, ${after.id})`
                 }
-            ORDER BY runres.ordering, runres.resultOrdering, runres.testResult LIMIT ${limit};
+            ORDER BY runres.ordering, runres.evaluationOrdering, runres.testResult LIMIT ${limit};
         `;
     };
 
-    const getTestResultsStream: TestRepositoryShape['getTestResultsStream'] = (
-        run,
-        schemas,
-        matching,
-    ) => {
+    const getTestResultsStream = <
+        I,
+        V extends TestResultSchemas['evaluations'],
+    >(
+        run: TestRun,
+        suite: TestResultSchemas<I, V>,
+        matching?: ReadonlyArray<
+            Pick<TestResult, 'hashTestCase' | 'evaluation'>
+        >,
+    ): Stream.Stream<TestResultOf<I, V>, RepositoryError> => {
         if (matching !== undefined && matching.length > 50)
             return Stream.die(
-                new Error('Match at most 50 case/key pairs per query.'),
+                new Error(
+                    'Match at most 50 pairs of case and evaluation per query.',
+                ),
             );
-        const codec = makeResultCodec(schemas, run.name);
+        const codec = makeResultCodec(suite, run.name);
         return Stream.unwrap(
             Effect.gen(function* () {
                 const selected =
@@ -465,19 +483,27 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                 return Stream.paginate(
                     undefined,
                     Effect.fnUntraced(function* (
-                        after:
-                            | Pick<
-                                  TestResult,
-                                  'ordering' | 'resultOrdering' | 'id'
-                              >
-                            | undefined,
+                        after: PageCursor | undefined,
                     ) {
                         const rows = yield* decodeRows(
                             yield* readResultPage(sql, run.id, after, matching),
                         );
                         const decoded = yield* Effect.forEach(
                             rows,
-                            codec.decode,
+                            ({evaluationOrdering: _, score, ...row}) =>
+                                codec
+                                    .decode(
+                                        score === null ? row : {...row, score},
+                                        run,
+                                    )
+                                    // The codec picks each result's schemas by its
+                                    // evaluation, so the value has that evaluation's types.
+                                    .pipe(
+                                        Effect.map(
+                                            result =>
+                                                result as TestResultOf<I, V>,
+                                        ),
+                                    ),
                         );
                         return [
                             decoded,
@@ -708,14 +734,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                     `,
                                     );
                                     snapshot = inserted[0];
-                                    let after:
-                                        | Pick<
-                                              TestResult,
-                                              | 'ordering'
-                                              | 'resultOrdering'
-                                              | 'id'
-                                          >
-                                        | undefined;
+                                    let after: PageCursor | undefined;
                                     if (reader !== undefined) {
                                         while (true) {
                                             const rows = yield* decodeRawRows(
@@ -828,12 +847,8 @@ export const makeTestRepository = Effect.fnUntraced(function* (
         listVariantBaselines,
         getTestResultsStream,
         withTestRun,
-        withStats: (use, options) =>
-            withStats(use, options).pipe(
-                Effect.provideService(SqlClient.SqlClient, cache),
-            ),
-        insertTestResult: (result, run, schemas) =>
-            insertTestResults([result], run, schemas),
+        insertTestResult: (result, run, suite) =>
+            insertTestResults([result], run, suite),
         insertTestResults,
     } satisfies TestRepositoryShape;
     return {repository, cache, snapshot: getMemorySnapshot};

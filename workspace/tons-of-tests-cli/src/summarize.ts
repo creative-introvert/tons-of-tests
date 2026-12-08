@@ -3,31 +3,39 @@ import {Command} from 'effect/cli';
 import {Console, Effect, Option, Stdio, Stream} from 'effect';
 
 import {type AppConfigShape} from './Config.js';
-import {cached, resultFilterFlags, variant} from './common.js';
+import {
+    cached,
+    requireEvaluations,
+    resultFilterFlags,
+    variant,
+} from './common.js';
 import {prepareReport, selectVariants} from './test-run.js';
 
 export const summarize = <
-    I = unknown,
-    O = unknown,
-    T = unknown,
-    A = O,
-    B = T,
+    I,
+    O,
+    T,
+    V extends PT.Test.EvaluationsBound,
     S = never,
 >(
-    config: AppConfigShape<I, O, T, A, B, S>,
+    config: AppConfigShape<I, O, T, V, S>,
 ) =>
     Command.make(
         'summarize',
         {cached, variant, ...resultFilterFlags},
         options =>
             Effect.gen(function* () {
-                const variants = yield* selectVariants<I, O, T, A, B, S>(
+                yield* requireEvaluations(
+                    config.testSuite,
+                    options.evaluations,
+                );
+                const variants = yield* selectVariants<I, O, T, V, S>(
                     config.testSuite,
                     Option.getOrUndefined(options.variant),
                 );
                 for (const variant of variants) {
                     yield* Effect.gen(function* () {
-                        const report = yield* prepareReport<I, O, T, A, B, S>({
+                        const report = yield* prepareReport<I, O, T, V, S>({
                             ...options,
                             variant,
                             config,
@@ -45,13 +53,13 @@ export const summarize = <
                             );
                         }
                         yield* Console.log(
-                            `\n${PT.Show.stats({testRun: report, displayConfig: config.displayConfig})}`,
+                            `\n${PT.Show.stats({summaries: report.after, displayConfig: config.displayConfig})}`,
                         );
                     }).pipe(Effect.scoped);
                 }
             }),
     ).pipe(
         Command.withDescription(
-            'Run all configured variants in declaration order and summarize their filtered results. Use --variant to select one, --cached to reuse results, and commit to save snapshots. Filters affect display only.',
+            'Run all configured variants in declaration order, summarize their filtered results, and show each evaluation’s aggregates. Use --variant to select one, --cached to reuse results, and commit to save snapshots. Filters affect display only.',
         ),
     );

@@ -66,7 +66,18 @@ const main = Effect.gen(function* () {
             name: 'cache-lifecycle',
             schemas: {
                 testCase: {input: Schema.Finite, expected: Schema.Finite},
-                evaluation: {result: Schema.Finite, expected: Schema.Finite},
+            },
+            evaluations: {
+                result: {
+                    schemas: {result: Schema.Finite, expected: Schema.Finite},
+                    evaluate: (output: number, expected: number) =>
+                        Effect.succeed({
+                            result: output,
+                            expected,
+                            label: output === expected ? 'TP' : 'FP',
+                        }),
+                    aggregates: [PT.Classify.precision()] as const,
+                },
             },
             testCases: [1, 2, 3].map(input => ({
                 input,
@@ -121,7 +132,7 @@ const main = Effect.gen(function* () {
         const repository = yield* PT.TestRepository.TestRepository;
         const results = (run: PT.TestRepository.TestRun) =>
             repository
-                .getTestResultsStream(run, config.testSuite.schemas)
+                .getTestResultsStream(run, config.testSuite)
                 .pipe(Stream.runCollect);
         const cache = yield* Effect.forEach(['A', 'B'], variant =>
             Effect.gen(function* () {

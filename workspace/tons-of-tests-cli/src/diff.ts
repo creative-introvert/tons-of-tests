@@ -5,6 +5,7 @@ import {Console, Effect, Option, Schema, Stdio, Stream} from 'effect';
 import {type AppConfigShape} from './Config.js';
 import {
     InvalidCommandOptions,
+    requireEvaluations,
     resultFilterFlags,
     RunReference,
     variant,
@@ -38,7 +39,7 @@ const renderDiff = Effect.fn('Diff.render')(function* (
     report: Effect.Success<ReturnType<typeof prepareSavedReport>>,
     displayConfig: Partial<PT.DisplayConfig.DisplayConfig> | undefined,
 ) {
-    if (Option.isNone(report.previousStats)) {
+    if (Option.isNone(report.before)) {
         yield* Console.log(
             'No committed baseline. Selected results are shown as added.',
         );
@@ -49,36 +50,19 @@ const renderDiff = Effect.fn('Diff.render')(function* (
     yield* Console.log(
         [
             '',
-            'Statistics for visible changed, added, and removed rows:',
-            PT.Show.stats({
-                testRun: report,
-                previousStats: Option.getOrUndefined(report.previousStats),
+            'Aggregates over all filtered results, including unchanged ones:',
+            PT.Show.diffStats({
+                before: report.before,
+                after: report.after,
                 displayConfig,
-            }),
-            PT.Show.diff({
-                displayConfig,
-                diff: PT.Test.diff({
-                    testRun: report,
-                    previousTestRun: Option.map(
-                        report.previousStats,
-                        stats => ({stats}),
-                    ),
-                }),
             }),
         ].join('\n'),
     );
     return report.count;
 });
 
-export const diff = <
-    I = unknown,
-    O = unknown,
-    T = unknown,
-    A = O,
-    B = T,
-    S = never,
->(
-    config: AppConfigShape<I, O, T, A, B, S>,
+export const diff = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
+    config: AppConfigShape<I, O, T, V, S>,
 ) =>
     Command.make(
         'diff',
@@ -109,6 +93,10 @@ export const diff = <
         },
         ({exitOnDiff, cached, variant, from, to, ...filters}) =>
             Effect.gen(function* () {
+                yield* requireEvaluations(
+                    config.testSuite,
+                    filters.evaluations,
+                );
                 const explicit = Option.isSome(from) || Option.isSome(to);
                 if (explicit && (Option.isNone(from) || Option.isNone(to))) {
                     return yield* new InvalidCommandOptions({
@@ -126,7 +114,7 @@ export const diff = <
                 }
                 let count = 0;
                 if (Option.isSome(from) && Option.isSome(to)) {
-                    const report = yield* prepareSavedReport<I, O, T, A, B, S>({
+                    const report = yield* prepareSavedReport<I, O, T, V, S>({
                         config,
                         from: yield* resolveRun(
                             config.testSuite.name,
@@ -138,20 +126,13 @@ export const diff = <
                     yield* Console.log('Committed snapshots');
                     count = yield* renderDiff(report, config.displayConfig);
                 } else {
-                    const variants = yield* selectVariants<I, O, T, A, B, S>(
+                    const variants = yield* selectVariants<I, O, T, V, S>(
                         config.testSuite,
                         Option.getOrUndefined(variant),
                     );
                     for (const selected of variants) {
                         count += yield* Effect.gen(function* () {
-                            const report = yield* prepareReport<
-                                I,
-                                O,
-                                T,
-                                A,
-                                B,
-                                S
-                            >({
+                            const report = yield* prepareReport<I, O, T, V, S>({
                                 config,
                                 cached: Option.getOrElse(cached, () => false),
                                 variant: selected,
@@ -173,6 +154,6 @@ export const diff = <
             }).pipe(Effect.scoped),
     ).pipe(
         Command.withDescription(
-            'Run all configured variants and compare each with its committed baseline. Without a baseline, show results as added. Use --cached to reuse results, or --from and --to to compare saved snapshots without running programs. Statistics count visible changes only.',
+            'Run all configured variants and compare each with its committed baseline. Without a baseline, show results as added. Use --cached to reuse results, or --from and --to to compare saved snapshots of this suite without running programs. Shows each evaluation’s aggregates before and after, over all filtered results, including unchanged ones.',
         ),
     );

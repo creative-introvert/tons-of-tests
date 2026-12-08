@@ -2,16 +2,39 @@ import * as PT from '@creative-introvert/tons-of-tests';
 import {NodeServices} from '@effect/platform-node';
 import {expect, it} from '@effect/vitest';
 import colors from 'ansi-colors';
-import {Effect, FileSystem, Layer, Option, Schema, Sink, Stdio} from 'effect';
-import {SqlClient} from 'effect/sql';
+import {
+    Effect,
+    FileSystem,
+    Layer,
+    Option,
+    Result,
+    Schema,
+    Sink,
+    Stdio,
+} from 'effect';
 
 import {effectNoDeps} from './index.js';
 import {summarizeRuns} from './stats.js';
 
 const schemas = {
     testCase: {input: Schema.Finite, expected: Schema.Finite},
-    evaluation: {result: Schema.Finite, expected: Schema.Finite},
 };
+/** Compares the whole number, as the suites did before evaluations. */
+const evaluations = {
+    result: {
+        schemas: {result: Schema.Finite, expected: Schema.Finite},
+        evaluate: (output: number, expected: number) =>
+            Effect.succeed({
+                result: output,
+                expected,
+                label: output === expected ? 'TP' : 'FP',
+            }),
+        aggregates: [PT.Classify.precision()] as const,
+    },
+};
+/** Cases of the first evaluation, or `None` without a run. */
+const cases = (row: PT.Show.RunSummary) =>
+    Option.map(row.summary, ({evaluations}) => evaluations[0].cases);
 const services = Layer.mergeAll(
     PT.TestRepository.TestRepository.TestLayer,
     NodeServices.layer,
@@ -29,6 +52,7 @@ it.effect(
                 testSuite: {
                     name: 'unchanged',
                     schemas,
+                    evaluations,
                     testCases: [
                         {input: 1, expected: 1, tags: ['keep']},
                         {input: 2, expected: 2},
@@ -57,8 +81,8 @@ it.effect(
             });
             expect({
                 calls,
-                all: Option.map(all.stats, stats => stats.total),
-                filtered: Option.map(filtered.stats, stats => stats.total),
+                all: cases(all),
+                filtered: cases(filtered),
             }).toEqual({
                 calls: 4,
                 all: Option.some(2),
@@ -83,6 +107,7 @@ it.effect(
                 testSuite: {
                     name: 'overview',
                     schemas,
+                    evaluations,
                     testCases: [{input: 1, expected: 1}],
                     variants: {A: {program}, B: {program}, C: {program}},
                 },
@@ -148,8 +173,8 @@ it.effect(
                     variant: row.variant,
                     retired: row.retired,
                     source: row.source,
-                    store: Option.map(row.run, run => run.store),
-                    count: Option.map(row.stats, stats => stats.total),
+                    store: Option.map(row.summary, ({run}) => run.store),
+                    count: cases(row),
                 })),
             ).toEqual([
                 {
@@ -196,7 +221,7 @@ it.effect(
                     variant: row.variant,
                     retired: row.retired,
                     source: row.source,
-                    count: Option.map(row.stats, stats => stats.total),
+                    count: cases(row),
                 })),
             ).toEqual([
                 {
@@ -223,7 +248,7 @@ it.effect(
 );
 
 it.effect(
-    'explicit runs preserve order, use independent filters, and allow other suites',
+    'explicit runs preserve order, use independent filters, and reject other suites',
     () =>
         Effect.gen(function* () {
             const repository = yield* PT.TestRepository.TestRepository;
@@ -238,6 +263,7 @@ it.effect(
                 testSuite: {
                     name: 'selected',
                     schemas,
+                    evaluations,
                     testCases: [
                         {input: 1, expected: 1, tags: ['keep']},
                         {input: 2, expected: 2},
@@ -245,24 +271,32 @@ it.effect(
                     program,
                 },
             };
-            yield* effectNoDeps(config, ['node', 'suite', 'summarize']);
-            yield* effectNoDeps(config, ['node', 'suite', 'commit']);
-            const first = Option.getOrThrow(
-                yield* repository.getBaselineTestRun({
+            const baseline = Effect.map(
+                repository.getBaselineTestRun({
                     name: 'selected',
                     variant: 'default',
                 }),
+                Option.getOrThrow,
             );
-            const otherConfig = {
+            yield* effectNoDeps(config, ['node', 'suite', 'summarize']);
+            yield* effectNoDeps(config, ['node', 'suite', 'commit']);
+            const first = yield* baseline;
+            const grown = {
                 ...config,
                 testSuite: {
                     ...config.testSuite,
-                    name: 'other',
                     testCases: [
-                        {input: 9, expected: 9, tags: ['keep']},
-                        {input: 10, expected: 10, tags: ['keep']},
+                        ...config.testSuite.testCases,
+                        {input: 3, expected: 3, tags: ['keep']},
                     ],
                 },
+            };
+            yield* effectNoDeps(grown, ['node', 'suite', 'summarize']);
+            yield* effectNoDeps(grown, ['node', 'suite', 'commit']);
+            const second = yield* baseline;
+            const otherConfig = {
+                ...config,
+                testSuite: {...config.testSuite, name: 'other'},
             };
             yield* effectNoDeps(otherConfig, ['node', 'suite', 'summarize']);
             yield* effectNoDeps(otherConfig, ['node', 'suite', 'commit']);
@@ -279,44 +313,46 @@ it.effect(
             const rows = yield* summarizeRuns({
                 config,
                 references: [
-                    {_tag: 'Run', id: other.id},
+                    {_tag: 'Run', id: first.id},
                     {_tag: 'Baseline', variant: 'default'},
-                    {_tag: 'Run', id: other.id},
+                    {_tag: 'Run', id: first.id},
                 ],
                 orTags: Option.some(['keep']),
             });
             expect(
                 rows.map(row => [
-                    row.name,
-                    Option.map(row.run, run => run.id),
-                    Option.map(row.stats, stats => [
-                        stats.testCases,
-                        stats.total,
-                    ]),
+                    Option.map(row.summary, ({run}) => run.id),
+                    cases(row),
                 ]),
             ).toEqual([
-                ['other', Option.some(other.id), Option.some([2, 2])],
-                ['selected', Option.some(first.id), Option.some([1, 1])],
-                ['other', Option.some(other.id), Option.some([2, 2])],
+                [Option.some(first.id), Option.some(1)],
+                [Option.some(second.id), Option.some(2)],
+                [Option.some(first.id), Option.some(1)],
             ]);
             yield* effectNoDeps(config, [
                 'node',
                 'suite',
                 'stats',
                 '--runs',
-                `run:${other.id},default,run:${other.id}`,
+                `run:${first.id},default,run:${first.id}`,
                 '--tags',
                 'keep',
             ]);
-            const sql = yield* SqlClient.SqlClient;
+            const error = yield* effectNoDeps(config, [
+                'node',
+                'suite',
+                'stats',
+                '--runs',
+                `run:${other.id}`,
+            ]).pipe(Effect.flip);
             expect({
+                error: error._tag,
                 calls,
                 snapshots: yield* Effect.all([
                     repository.listTestRuns({name: 'selected', limit: 100}),
                     repository.listTestRuns({name: 'other', limit: 100}),
                 ]),
-                tables: yield* sql`SELECT name FROM sqlite_temp_master WHERE type = 'table' AND name LIKE 'tots_stats_%';`,
-            }).toEqual({calls: 4, snapshots, tables: []});
+            }).toEqual({error: 'InvalidCommandOptions', calls: 7, snapshots});
         }).pipe(Effect.provide(services)),
 );
 
@@ -330,6 +366,7 @@ it.effect.each([
             testSuite: {
                 name: 'invalid-options',
                 schemas,
+                evaluations,
                 testCases: [{input: 1, expected: 1}],
                 program: (_input: number) => Effect.die('must not execute'),
             },
@@ -361,6 +398,7 @@ it.effect.each([
                 testSuite: {
                     name: 'invalid',
                     schemas,
+                    evaluations,
                     testCases: [{input: 1, expected: 1}],
                     program: (input: number) =>
                         Effect.sync(() => {
@@ -381,18 +419,12 @@ it.effect.each([
 );
 
 it.effect(
-    'CLI overviews share custom columns and current colors across fresh, cached, and committed runs',
+    'CLI overviews show aggregate columns across fresh, cached, and committed runs',
     () =>
         Effect.gen(function* () {
             let calls = 0;
             const config = {
                 dbPath: ':memory:',
-                displayConfig: {
-                    labels: {
-                        'failure-timeout': {color: 'magenta'},
-                        constructor: {color: 'cyan' as const},
-                    },
-                } satisfies Partial<PT.DisplayConfig.DisplayConfig>,
                 testSuite: {
                     name: 'custom-overview',
                     schemas,
@@ -413,18 +445,30 @@ it.effect(
                                 }),
                         },
                     },
-                    evaluate: (result: number, expected: number) =>
-                        [
-                            {
-                                key: 'answer',
-                                result,
-                                expected,
-                                label:
-                                    result === 1
-                                        ? 'failure-timeout'
-                                        : 'constructor',
+                    evaluations: {
+                        answer: {
+                            schemas: {
+                                result: Schema.Finite,
+                                expected: Schema.Finite,
                             },
-                        ] as const,
+                            evaluate: (output: number, expected: number) =>
+                                Effect.succeed({
+                                    result: output,
+                                    expected,
+                                    label:
+                                        output === 1
+                                            ? 'failure-timeout'
+                                            : 'constructor',
+                                }),
+                            aggregates: [
+                                PT.Label.count({
+                                    label: 'failure-timeout',
+                                    valence: PT.Valence.NEGATIVE,
+                                }),
+                                PT.Label.count({label: 'constructor'}),
+                            ] as const,
+                        },
+                    },
                 },
             };
             for (const [index, args] of [
@@ -452,9 +496,8 @@ it.effect(
                         }),
                     ),
                 );
-                const text = output.join('');
                 const rows = colors
-                    .unstyle(text)
+                    .unstyle(output.join(''))
                     .split('\n')
                     .filter(line => line.startsWith('│'))
                     .map(line =>
@@ -463,19 +506,15 @@ it.effect(
                             .slice(1, -1)
                             .map(cell => cell.trim()),
                     );
-                expect(rows[1].slice(5, 13)).toEqual([
+                expect(rows[1].slice(5)).toEqual([
+                    'evaluation',
                     'cases',
-                    'results',
-                    'TP',
-                    'TN',
-                    'FP',
-                    'FN',
-                    'constructor',
-                    'failure-timeout',
+                    'count:failure-timeout',
+                    'count:constructor',
                 ]);
-                expect(rows.slice(2).map(row => row.slice(5, 13))).toEqual([
-                    ['1', '1', '0', '0', '0', '0', '0', '1'],
-                    ['1', '1', '0', '0', '0', '0', '1', '0'],
+                expect(rows.slice(2).map(row => row.slice(5))).toEqual([
+                    ['answer', '1', '1', '0'],
+                    ['answer', '1', '0', '1'],
                 ]);
                 expect(rows.slice(2).map(row => row[3])).toEqual(
                     Array.from(
@@ -483,9 +522,138 @@ it.effect(
                         () => ['fresh', 'cache', 'snapshot'][index],
                     ),
                 );
-                expect(text).toContain(colors.magenta('1'));
-                expect(text).toContain(colors.cyan('1'));
             }
             expect(calls).toBe(2);
         }).pipe(Effect.provide(services)),
+);
+
+/** A suite with two evaluations that counts program calls. */
+const twoEvaluations = () => {
+    const calls = {count: 0};
+    const config = {
+        dbPath: ':memory:',
+        testSuite: {
+            name: 'two-evaluations',
+            schemas,
+            evaluations: {
+                first: evaluations.result,
+                second: evaluations.result,
+            },
+            testCases: [{input: 1, expected: 1}],
+            program: (input: number) =>
+                Effect.sync(() => {
+                    calls.count++;
+                    return input;
+                }),
+        },
+    };
+    return {calls, config};
+};
+
+it.effect.each([
+    {args: ['--evaluations', 'second'], expected: ['second'], calls: 1},
+    {
+        args: ['--runs', 'default', '--evaluations', 'second'],
+        expected: ['second'],
+        calls: 0,
+    },
+    {
+        args: ['--evaluations', 'missing'],
+        expected: 'InvalidCommandOptions',
+        calls: 0,
+    },
+])(
+    'stats $args shows only the selected evaluation or fails before running programs',
+    ({args, expected, calls: expectedCalls}) =>
+        Effect.gen(function* () {
+            const {calls, config} = twoEvaluations();
+            yield* effectNoDeps(config, ['node', 'suite', 'summarize']);
+            yield* effectNoDeps(config, ['node', 'suite', 'commit']);
+            calls.count = 0;
+            const output: string[] = [];
+            const result = yield* effectNoDeps(config, [
+                'node',
+                'suite',
+                'stats',
+                ...args,
+            ]).pipe(
+                Effect.provide(
+                    Stdio.layerTest({
+                        stdout: () =>
+                            Sink.forEach(chunk =>
+                                Effect.sync(() => {
+                                    output.push(String(chunk));
+                                }),
+                            ),
+                    }),
+                ),
+                Effect.result,
+            );
+            const rows = colors
+                .unstyle(output.join(''))
+                .split('\n')
+                .filter(line => line.startsWith('│'))
+                .map(line =>
+                    line
+                        .split('│')
+                        .slice(1, -1)
+                        .map(cell => cell.trim()),
+                );
+            const column = rows[1]?.indexOf('evaluation') ?? -1;
+            expect({
+                outcome: Result.match(result, {
+                    onSuccess: () => rows.slice(2).map(row => row[column]),
+                    onFailure: error => error._tag,
+                }),
+                calls: calls.count,
+            }).toEqual({outcome: expected, calls: expectedCalls});
+        }).pipe(Effect.provide(services)),
+);
+
+it.effect('stats --cached explains a removed evaluation in the cache', () =>
+    Effect.gen(function* () {
+        const {config} = twoEvaluations();
+        const {second: _, ...first} = config.testSuite.evaluations;
+        const reduced = {
+            ...config,
+            testSuite: {...config.testSuite, evaluations: first},
+        };
+        yield* effectNoDeps(config, ['node', 'suite', 'stats']);
+        const error = yield* effectNoDeps(reduced, [
+            'node',
+            'suite',
+            'stats',
+            '--cached',
+        ]).pipe(Effect.flip);
+        expect([
+            error._tag,
+            'message' in error ? error.message : undefined,
+        ]).toEqual([
+            'InvalidCommandOptions',
+            'two-evaluations / default: the cached attempt has results for evaluation "second", which the suite no longer defines. Run without --cached.',
+        ]);
+    }).pipe(Effect.provide(services)),
+);
+
+it.effect('stats has no --labels option', () =>
+    Effect.gen(function* () {
+        const config = {
+            dbPath: ':memory:',
+            testSuite: {
+                name: 'no-labels',
+                schemas,
+                evaluations,
+                testCases: [{input: 1, expected: 1}],
+                program: (_input: number) => Effect.die('must not execute'),
+            },
+        };
+        const error = yield* effectNoDeps(config, [
+            'node',
+            'suite',
+            'stats',
+            '--labels',
+            'TP',
+        ]).pipe(Effect.flip);
+        expect(error._tag).toBe('ShowHelp');
+    }).pipe(Effect.provide(services)),
 );

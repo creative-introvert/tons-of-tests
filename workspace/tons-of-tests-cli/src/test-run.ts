@@ -1,22 +1,28 @@
 import * as PT from '@creative-introvert/tons-of-tests';
-import {Effect, Option, Stream} from 'effect';
+import {Effect, Option, Schema, Stream} from 'effect';
 
 import type {AppConfigShape} from './Config.js';
 import {
     InvalidCommandOptions,
     matchesFilters,
+    selectSummaries,
     type ResultFilters,
     type RunReference,
 } from './common.js';
+
+/** The parts of a suite that reading and summarizing runs need. */
+export type ReadableSuite<I> = PT.TestRepository.TestResultSchemas<
+    I,
+    PT.Test.EvaluationsBound
+> & {readonly name: string};
 
 export const selectVariants = Effect.fn('TestRun.variants')(function* <
     I,
     O,
     T,
-    A,
-    B,
+    V extends PT.Test.EvaluationsBound,
     S,
->(suite: AppConfigShape<I, O, T, A, B, S>['testSuite'], variant?: string) {
+>(suite: AppConfigShape<I, O, T, V, S>['testSuite'], variant?: string) {
     const names =
         variant !== undefined
             ? [variant]
@@ -35,6 +41,7 @@ export const selectVariants = Effect.fn('TestRun.variants')(function* <
     );
 });
 
+/** Resolves a reference to a complete run of the suite named `name`. */
 export const resolveRun = Effect.fn('TestRun.resolve')(function* (
     name: string,
     reference: RunReference,
@@ -58,6 +65,12 @@ export const resolveRun = Effect.fn('TestRun.resolve')(function* (
                   variant: reference.variant,
               });
     }
+    // Runs of other suites have other evaluations.
+    if (selected.value.name !== name) {
+        return yield* new InvalidCommandOptions({
+            message: `Run ${selected.value.id} belongs to suite ${selected.value.name}, not ${name}.`,
+        });
+    }
     if (selected.value.state !== 'Complete') {
         return yield* new PT.Error.TestRunIncomplete({
             testSuiteName: selected.value.name,
@@ -69,6 +82,32 @@ export const resolveRun = Effect.fn('TestRun.resolve')(function* (
 });
 
 /**
+ * Explains how to recover when a reused cache attempt has results of an
+ * evaluation the suite no longer defines. Passes every other error through.
+ */
+export const explainRemovedEvaluation = <A, E, R>(
+    effect: Effect.Effect<A, E | PT.Error.TestEvaluationNotFound, R>,
+    identity: {readonly name: string; readonly variant: string},
+): Effect.Effect<
+    A,
+    E | PT.Error.TestEvaluationNotFound | InvalidCommandOptions,
+    R
+> =>
+    Effect.catchIf(
+        effect,
+        (error): error is PT.Error.TestEvaluationNotFound =>
+            isTestEvaluationNotFound(error) && error.store === 'cache',
+        error =>
+            Effect.fail(
+                new InvalidCommandOptions({
+                    message: `${identity.name} / ${identity.variant}: the cached attempt has results for evaluation ${JSON.stringify(error.evaluation)}, which the suite no longer defines. Run without --cached.`,
+                }),
+            ),
+    );
+
+const isTestEvaluationNotFound = Schema.is(PT.Error.TestEvaluationNotFound);
+
+/**
  * Finish and cache one variant before reporting. With `cached`, reuse only its
  * latest attempt if complete, including an empty attempt. A missing, running,
  * or failed attempt reruns; no baseline or older success is used as a fallback.
@@ -78,15 +117,14 @@ export const executeRun = Effect.fn('TestRun.execute')(function* <
     I,
     O,
     T,
-    A,
-    B,
+    V extends PT.Test.EvaluationsBound,
     S,
 >({
     config,
     cached,
     variant,
 }: {
-    config: AppConfigShape<I, O, T, A, B, S>;
+    config: AppConfigShape<I, O, T, V, S>;
     cached: boolean;
     variant?: string | undefined;
 }) {
@@ -101,7 +139,7 @@ export const executeRun = Effect.fn('TestRun.execute')(function* <
         reused && Option.isSome(latest)
             ? latest.value
             : (yield* repository.withTestRun(identity, run =>
-                  PT.Test.all<I, O, T, A, B, S>(config.testSuite, {
+                  PT.Test.all<I, O, T, V, S>(config.testSuite, {
                       variant: selected.name,
                       concurrency: config.concurrency,
                   }).pipe(
@@ -110,7 +148,7 @@ export const executeRun = Effect.fn('TestRun.execute')(function* <
                           repository.insertTestResults(
                               results,
                               run,
-                              config.testSuite.schemas,
+                              config.testSuite,
                           ),
                       ),
                   ),
@@ -122,112 +160,109 @@ export const executeRun = Effect.fn('TestRun.execute')(function* <
     };
 });
 
-const prepareRunReport = Effect.fn('TestRun.savedReport')(function* <
-    I,
-    O,
-    T,
-    A,
-    B,
-    S,
->({
-    config,
+/**
+ * Reads the comparison stream once and aggregates every `to` result that passes
+ * the aggregate filters. Then applies the row filters: `summarize` skips removed
+ * rows without reading them, `diff` hides unchanged rows. So aggregates include
+ * unchanged results. In diff mode, the `from` aggregates come from a separate
+ * read of `from` in saved order, so they match `stats` for that run.
+ */
+const prepareRunReport = Effect.fn('TestRun.savedReport')(function* <I>({
+    suite,
+    displayConfig,
     from,
     to,
     mode,
     ...filters
 }: ResultFilters & {
-    config: AppConfigShape<I, O, T, A, B, S>;
+    suite: ReadableSuite<I>;
+    displayConfig: Partial<PT.DisplayConfig.DisplayConfig> | undefined;
     from: Option.Option<PT.TestRepository.TestRun>;
     to: PT.TestRepository.TestRun;
     mode: 'summarize' | 'diff';
 }) {
     const repository = yield* PT.TestRepository.TestRepository;
-    const comparisons = Option.isSome(from)
+    const comparisons: Stream.Stream<
+        PT.Test.TestResultComparison<PT.Test.TestResult<I>>,
+        PT.Error.RepositoryError,
+        PT.TestRepository.TestRepository
+    > = Option.isSome(from)
         ? PT.Test.compareRuns({
               from: from.value,
               to,
-              schemas: config.testSuite.schemas,
+              suite,
+              includeOnlyFrom: mode === 'diff',
           })
         : repository
-              .getTestResultsStream(to, config.testSuite.schemas)
+              .getTestResultsStream(to, suite)
               .pipe(Stream.map(to => ({_tag: 'OnlyTo' as const, to})));
-    return yield* repository.withStats(
-        currentStats =>
-            repository.withStats(previousStats =>
-                Effect.gen(function* () {
-                    const rows = comparisons.pipe(
-                        Stream.filter(row => {
-                            if (mode === 'summarize' && row._tag === 'OnlyFrom')
-                                return false;
-                            if (
-                                mode === 'diff' &&
-                                row._tag === 'Matched' &&
-                                !row.changed
-                            )
-                                return false;
-                            return matchesFilters(
-                                row._tag === 'OnlyFrom' ? row.from : row.to,
-                                filters,
-                            );
-                        }),
-                        Stream.grouped(50),
-                        Stream.tap(rows =>
-                            Effect.gen(function* () {
-                                yield* currentStats.add(
-                                    rows.flatMap(row =>
-                                        row._tag === 'OnlyFrom' ? [] : [row.to],
-                                    ),
-                                );
-                                yield* previousStats.add(
-                                    rows.flatMap(row =>
-                                        row._tag === 'OnlyTo' ? [] : [row.from],
-                                    ),
-                                );
-                            }),
-                        ),
-                        Stream.flattenIterable,
-                    );
-                    const summary =
-                        mode === 'diff'
-                            ? yield* PT.Show.prepareComparison(rows, {
-                                  from,
-                                  to,
-                                  schemas: config.testSuite.schemas,
-                                  displayConfig: config.displayConfig,
-                              })
-                            : yield* PT.Show.prepareSummary(
-                                  rows.pipe(
-                                      Stream.filter(
-                                          row => row._tag !== 'OnlyFrom',
-                                      ),
-                                      Stream.map(row => ({
-                                          testResult: row.to,
-                                          previousTestResult:
-                                              row._tag === 'Matched'
-                                                  ? Option.some(row.from)
-                                                  : Option.none(),
-                                      })),
-                                  ),
-                                  {
-                                      schemas: config.testSuite.schemas,
-                                      suite: to.name,
-                                      displayConfig: config.displayConfig,
-                                      hasPrevious: Option.isSome(from),
-                                  },
-                              );
-                    const stats = yield* currentStats.stats;
-                    const before = yield* previousStats.stats;
-                    return {
-                        ...summary,
-                        run: to,
-                        stats,
-                        statsByKey: yield* currentStats.statsByKey,
-                        previousStats: Option.map(from, () => before),
-                    };
-                }),
-            ),
-        {byKey: true},
+    const after = yield* PT.Test.makeRunAggregation(suite);
+    const aggregateFilters = {...filters, labels: Option.none()};
+    const rows = comparisons.pipe(
+        Stream.tap(row =>
+            Effect.sync(() => {
+                if (
+                    row._tag !== 'OnlyFrom' &&
+                    matchesFilters(row.to, aggregateFilters)
+                )
+                    after.add(row.to);
+            }),
+        ),
+        Stream.filter(row => {
+            if (mode === 'diff' && row._tag === 'Matched' && !row.changed)
+                return false;
+            return matchesFilters(
+                row._tag === 'OnlyFrom' ? row.from : row.to,
+                filters,
+            );
+        }),
     );
+    // `after` is complete only because both renderers read every row before they return.
+    const report =
+        mode === 'diff'
+            ? yield* PT.Show.prepareComparison(rows, {
+                  from,
+                  to,
+                  suite,
+                  displayConfig,
+              })
+            : yield* PT.Show.prepareSummary(
+                  rows.pipe(
+                      Stream.filter(row => row._tag !== 'OnlyFrom'),
+                      Stream.map(row => ({
+                          testResult: row.to,
+                          previousTestResult:
+                              row._tag === 'Matched'
+                                  ? Option.some(row.from)
+                                  : Option.none(),
+                      })),
+                  ),
+                  {
+                      suite,
+                      displayConfig,
+                      hasPrevious: Option.isSome(from),
+                  },
+              );
+    const before =
+        mode === 'diff' && Option.isSome(from)
+            ? Option.some(
+                  selectSummaries(
+                      yield* PT.Test.summarizeRun({
+                          run: from.value,
+                          suite,
+                          predicate: result =>
+                              matchesFilters(result, aggregateFilters),
+                      }),
+                      filters.evaluations,
+                  ),
+              )
+            : Option.none<ReadonlyArray<PT.Test.EvaluationSummary>>();
+    return {
+        ...report,
+        run: to,
+        after: selectSummaries(after.finish(), filters.evaluations),
+        before,
+    };
 });
 
 /** Compare the supplied complete runs without executing programs or changing baselines. */
@@ -235,8 +270,7 @@ export const prepareSavedReport = Effect.fn('TestRun.comparison')(function* <
     I,
     O,
     T,
-    A,
-    B,
+    V extends PT.Test.EvaluationsBound,
     S,
 >({
     config,
@@ -244,13 +278,14 @@ export const prepareSavedReport = Effect.fn('TestRun.comparison')(function* <
     to,
     ...filters
 }: ResultFilters & {
-    config: AppConfigShape<I, O, T, A, B, S>;
+    config: AppConfigShape<I, O, T, V, S>;
     from: PT.TestRepository.TestRun;
     to: PT.TestRepository.TestRun;
 }) {
-    return yield* prepareRunReport<I, O, T, A, B, S>({
+    return yield* prepareRunReport<I>({
         ...filters,
-        config,
+        suite: config.testSuite,
+        displayConfig: config.displayConfig,
         from: Option.some(from),
         to,
         mode: 'diff',
@@ -265,8 +300,7 @@ export const prepareReport = Effect.fn('TestRun.report')(function* <
     I,
     O,
     T,
-    A,
-    B,
+    V extends PT.Test.EvaluationsBound,
     S,
 >({
     config,
@@ -275,24 +309,28 @@ export const prepareReport = Effect.fn('TestRun.report')(function* <
     mode,
     ...filters
 }: ResultFilters & {
-    config: AppConfigShape<I, O, T, A, B, S>;
+    config: AppConfigShape<I, O, T, V, S>;
     cached: boolean;
     variant?: string | undefined;
     mode: 'summarize' | 'diff';
 }) {
-    const selected = yield* executeRun<I, O, T, A, B, S>({
+    const selected = yield* executeRun<I, O, T, V, S>({
         config,
         cached,
         variant,
     });
     const repository = yield* PT.TestRepository.TestRepository;
     const previous = yield* repository.getBaselineTestRun(selected.run);
-    const report = yield* prepareRunReport<I, O, T, A, B, S>({
-        ...filters,
-        config,
-        from: previous,
-        to: selected.run,
-        mode,
-    });
+    const report = yield* explainRemovedEvaluation(
+        prepareRunReport<I>({
+            ...filters,
+            suite: config.testSuite,
+            displayConfig: config.displayConfig,
+            from: previous,
+            to: selected.run,
+            mode,
+        }),
+        selected.run,
+    );
     return {...report, reused: selected.reused, source: selected.source};
 });

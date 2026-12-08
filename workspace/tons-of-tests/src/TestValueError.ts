@@ -7,19 +7,23 @@ export class TestValueError extends Schema.TaggedError<
 >()('TestValueError', {
     suite: Schema.String,
     caseNumber: Schema.Int,
-    key: Schema.optionalKey(Schema.String),
+    evaluation: Schema.optionalKey(Schema.String),
     field: Schema.Literals([
         'testCase.input',
         'testCase.expected',
         'evaluation.result',
         'evaluation.expected',
         'evaluation.label',
+        'evaluation.score',
     ]),
     operation: Schema.Literals(['encode', 'decode', 'roundTrip']),
     cause: Schema.instanceOf(Schema.SchemaError),
 }) {
     override get message() {
-        const key = this.key === undefined ? '' : `, result ${this.key}`;
-        return `${this.suite}, case ${this.caseNumber}${key}, ${this.field} (${this.operation}): ${this.cause.message}`;
+        const evaluation =
+            this.evaluation === undefined
+                ? ''
+                : `, evaluation ${this.evaluation}`;
+        return `${this.suite}, case ${this.caseNumber}${evaluation}, ${this.field} (${this.operation}): ${this.cause.message}`;
     }
 }

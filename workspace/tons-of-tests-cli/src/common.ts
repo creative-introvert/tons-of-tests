@@ -1,6 +1,6 @@
 import * as PT from '@creative-introvert/tons-of-tests';
 import {Flag} from 'effect/cli';
-import {Option, Schema, SchemaTransformation} from 'effect';
+import {Effect, Option, Schema, SchemaTransformation} from 'effect';
 
 export const cached = Flag.Boolean('cached').pipe(
     Flag.withDefault(false),
@@ -93,59 +93,95 @@ const LabelSchema = Schema.String.pipe(
             encode: xs => xs.join(','),
         }),
     ),
-    Schema.decodeTo(Schema.Array(PT.Classify.LabelSchema)),
+    Schema.decodeTo(Schema.Array(PT.Label.LabelSchema)),
 );
 
-export const resultFilterFlags = {
-    keys: Flag.String('keys').pipe(
-        Flag.withSchema(CommaSeparatedStringsSchema),
-        Flag.optional,
-        Flag.withDescription(
-            'Show results with any listed key (comma-separated).',
-        ),
+const evaluations = Flag.String('evaluations').pipe(
+    Flag.withSchema(CommaSeparatedStringsSchema),
+    Flag.optional,
+    Flag.withDescription(
+        'Show results and summaries of the listed evaluations only (comma-separated).',
     ),
+);
+const orTags = Flag.String('tags').pipe(
+    Flag.withSchema(CommaSeparatedStringsSchema),
+    Flag.optional,
+    Flag.withDescription(
+        'Show results from cases with any listed tag (comma-separated).',
+    ),
+);
+const andTags = Flag.String('all-tags').pipe(
+    Flag.withSchema(CommaSeparatedStringsSchema),
+    Flag.optional,
+    Flag.withDescription(
+        'Show results from cases with every listed tag (comma-separated).',
+    ),
+);
+
+/** Filters for aggregates. They ignore `--labels`. */
+export const aggregateFilterFlags = {evaluations, orTags, andTags};
+
+export const resultFilterFlags = {
+    ...aggregateFilterFlags,
     labels: Flag.String('labels').pipe(
         Flag.withSchema(LabelSchema),
         Flag.optional,
         Flag.withDescription(
-            'Show results with any listed built-in or custom label, such as TP,failure-timeout. Names are exact and separated by commas. Diff uses the to side when present and the from side for removed rows.',
-        ),
-    ),
-    orTags: Flag.String('tags').pipe(
-        Flag.withSchema(CommaSeparatedStringsSchema),
-        Flag.optional,
-        Flag.withDescription(
-            'Show results from cases with any listed tag (comma-separated).',
-        ),
-    ),
-    andTags: Flag.String('all-tags').pipe(
-        Flag.withSchema(CommaSeparatedStringsSchema),
-        Flag.optional,
-        Flag.withDescription(
-            'Show results from cases with every listed tag (comma-separated).',
+            'Show results with any listed built-in or custom label, such as TP,failure-timeout. Names are exact and separated by commas. Diff uses the to side when present and the from side for removed rows. Aggregates ignore this filter.',
         ),
     ),
 };
 
 export type ResultFilters = {
-    keys?: Option.Option<readonly string[]>;
-    labels?: Option.Option<readonly PT.Classify.Label[]>;
+    evaluations?: Option.Option<readonly string[]>;
+    labels?: Option.Option<readonly PT.Label.Label[]>;
     orTags?: Option.Option<readonly string[]>;
     andTags?: Option.Option<readonly string[]>;
 };
 
 export const matchesFilters = (
-    result: Pick<PT.Test.TestResult, 'key' | 'label' | 'tags'>,
+    result: Pick<PT.Test.TestResult, 'evaluation' | 'label' | 'tags'>,
     {
-        keys = Option.none(),
+        evaluations = Option.none(),
         labels = Option.none(),
         orTags = Option.none(),
         andTags = Option.none(),
     }: ResultFilters,
 ): boolean =>
-    (Option.isNone(keys) || keys.value.includes(result.key)) &&
+    (Option.isNone(evaluations) ||
+        evaluations.value.includes(result.evaluation)) &&
     (Option.isNone(labels) || labels.value.includes(result.label)) &&
     (Option.isNone(orTags) ||
         result.tags.some(tag => orTags.value.includes(tag))) &&
     (Option.isNone(andTags) ||
         andTags.value.every(tag => result.tags.includes(tag)));
+
+/** Fails before anything runs when `--evaluations` names an evaluation the suite does not define. */
+export const requireEvaluations = (
+    suite: {readonly name: string; readonly evaluations: object},
+    evaluations: Option.Option<readonly string[]> = Option.none(),
+): Effect.Effect<void, InvalidCommandOptions> => {
+    const unknown = Option.match(evaluations, {
+        onNone: () => [],
+        onSome: names =>
+            names.filter(name => !Object.hasOwn(suite.evaluations, name)),
+    });
+    return unknown.length === 0
+        ? Effect.void
+        : Effect.fail(
+              new InvalidCommandOptions({
+                  message: `${suite.name}: --evaluations lists ${unknown.map(name => JSON.stringify(name)).join(', ')}, which the suite does not define. Defined: ${Object.keys(suite.evaluations).join(', ')}.`,
+              }),
+          );
+};
+
+/** Keeps the summaries of the evaluations that `--evaluations` selects. */
+export const selectSummaries = (
+    summaries: ReadonlyArray<PT.Test.EvaluationSummary>,
+    evaluations: Option.Option<readonly string[]> = Option.none(),
+): ReadonlyArray<PT.Test.EvaluationSummary> =>
+    Option.isNone(evaluations)
+        ? summaries
+        : summaries.filter(summary =>
+              evaluations.value.includes(summary.evaluation),
+          );

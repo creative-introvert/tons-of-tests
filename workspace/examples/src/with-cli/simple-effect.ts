@@ -26,7 +26,6 @@ CLI.effect(
         testSuite: {
             schemas: {
                 testCase: {input: Schema.Finite, expected: Schema.Finite},
-                evaluation: {result: Schema.Finite, expected: Schema.Finite},
             },
             name: 'with-cli-simple-effect',
             testCases: [
@@ -36,14 +35,18 @@ CLI.effect(
                 {input: 3, expected: 4},
                 {input: 4, expected: 5},
             ],
-            evaluate: (result, expected) => [
-                {
-                    key: 'result',
-                    result,
-                    expected,
-                    label: classify(result, expected),
+            evaluations: {
+                result: {
+                    schemas: {result: Schema.Finite, expected: Schema.Finite},
+                    evaluate: (output, expected) =>
+                        Effect.succeed({
+                            result: output,
+                            expected,
+                            label: classify(output, expected),
+                        }),
+                    aggregates: [Classify.precision(), Classify.recall()],
                 },
-            ],
+            },
             program: myFunction,
         },
         dbPath: 'with-cli-simple.db',

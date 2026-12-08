@@ -1,49 +1,55 @@
 import {expect, it} from '@effect/vitest';
-import {
-    Effect,
-    Exit,
-    Option,
-    Schema,
-    SchemaTransformation,
-    Stream,
-} from 'effect';
+import {NodeServices} from '@effect/platform-node';
+import {Effect, Option, Schema, SchemaTransformation, Stream} from 'effect';
 
+import * as Classify from '../Classify.js';
+import * as Show from '../Show.js';
 import * as Test from '../Test.js';
 import {TestRepository} from '../Test.repository.js';
-import {TestValueError} from '../TestValueError.js';
-import * as Show from '../Show.js';
 import {
     getAllTestResults,
     getAllTestRunResults,
     getAllTestRuns,
 } from './test-repository-fixtures.js';
 
+/** An evaluation that compares the whole output with the whole expected value. */
+const whole = <A>(
+    schema: Schema.Codec<A, unknown>,
+    label: (output: A, expected: A) => string = () => 'TP',
+): Test.Evaluation<A, A, A, A> => ({
+    schemas: {result: schema, expected: schema},
+    evaluate: (output, expected) =>
+        Effect.succeed({
+            result: output,
+            expected,
+            label: label(output, expected),
+        }),
+    aggregates: [Classify.precision()],
+});
+
 it.effect.each(['Failure timeout 日本語', 'total', 'constructor', '__proto__'])(
     'preserves custom label %s through execution and storage',
     label =>
         Effect.gen(function* () {
-            const schemas = {
-                testCase: {input: Schema.Finite, expected: Schema.Finite},
-                evaluation: {result: Schema.Finite, expected: Schema.Finite},
-            };
-            const results = yield* Test.all({
+            const suite = {
                 name: 'custom-label',
-                schemas,
+                schemas: {
+                    testCase: {input: Schema.Finite, expected: Schema.Finite},
+                },
                 testCases: [{input: 1, expected: 1}],
                 program: (input: number) => Effect.succeed(input),
-                evaluate: (result, expected) => [
-                    {key: 'answer', result, expected, label},
-                ],
-            }).pipe(Stream.runCollect);
+                evaluations: {answer: whole(Schema.Finite, () => label)},
+            };
+            const results = yield* Test.all(suite).pipe(Stream.runCollect);
             const repository = yield* TestRepository;
             const {run} = yield* repository.withTestRun(
                 {name: 'custom-label', variant: 'default'},
-                run => repository.insertTestResults(results, run, schemas),
+                run => repository.insertTestResults(results, run, suite),
             );
             expect(results.map(result => result.label)).toEqual([label]);
             expect(
                 yield* repository
-                    .getTestResultsStream(run, schemas)
+                    .getTestResultsStream(run, suite)
                     .pipe(Stream.runCollect),
             ).toEqual(results);
         }).pipe(Effect.provide(TestRepository.TestLayer)),
@@ -63,17 +69,14 @@ it.effect.each([
     'rejects invalid label %j at execution and repository write boundaries',
     label =>
         Effect.gen(function* () {
-            const schemas = {
-                testCase: {input: Schema.Finite, expected: Schema.Finite},
-                evaluation: {result: Schema.Finite, expected: Schema.Finite},
-            };
             const suite = {
                 name: 'invalid-label',
-                schemas,
+                schemas: {
+                    testCase: {input: Schema.Finite, expected: Schema.Finite},
+                },
                 testCases: [{input: 1, expected: 1}],
                 program: (input: number) => Effect.succeed(input),
-                evaluate: (result: number, expected: number) =>
-                    [{key: 'answer', result, expected, label}] as const,
+                evaluations: {answer: whole(Schema.Finite, () => label)},
             };
             const executionError = yield* Test.all(suite).pipe(
                 Stream.runDrain,
@@ -86,18 +89,16 @@ it.effect.each([
                         {
                             id: 'invalid',
                             hashTestCase: 'case',
-                            key: 'answer',
+                            evaluation: 'answer',
                             ordering: 0,
-                            resultOrdering: 0,
                             input: 1,
                             result: 1,
                             expected: 1,
                             label,
                             tags: [],
-                            timeMillis: 1,
                         },
                         run,
-                        schemas,
+                        suite,
                     ),
                 )
                 .pipe(Effect.flip);
@@ -106,7 +107,7 @@ it.effect.each([
                     _tag: 'TestValueError',
                     suite: suite.name,
                     caseNumber: 1,
-                    key: 'answer',
+                    evaluation: 'answer',
                     field: 'evaluation.label',
                     operation: 'encode',
                     cause: {_tag: 'SchemaError'},
@@ -131,51 +132,57 @@ it.effect(
             const expected = {...input};
             let programInput: typeof input | undefined;
             let evaluationExpected: typeof expected | undefined;
-            const schemas = {
-                testCase: {input: Case, expected: Case},
-                evaluation: {result: Schema.BigInt, expected: Schema.BigInt},
-            };
-            const results = yield* Test.all(
-                {
-                    name: 'original-values',
-                    schemas,
-                    testCases: [{input, expected}],
-                    variants: {
-                        A: {
-                            program: (value: typeof input) => {
-                                programInput = value;
-                                // Only evaluate's selected values must be serializable.
-                                return Effect.succeed({
-                                    getAmount: () => value.amount,
-                                });
-                            },
+            const suite = {
+                name: 'original-values',
+                schemas: {testCase: {input: Case, expected: Case}},
+                testCases: [{input, expected}],
+                variants: {
+                    A: {
+                        program: (value: typeof input) => {
+                            programInput = value;
+                            // Only evaluate's selected values must be serializable.
+                            return Effect.succeed({
+                                getAmount: () => value.amount,
+                            });
                         },
                     },
-                    evaluate: (output, target) => {
-                        evaluationExpected = target;
-                        return [
-                            {
-                                key: 'amount',
+                },
+                evaluations: {
+                    amount: {
+                        schemas: {
+                            result: Schema.BigInt,
+                            expected: Schema.BigInt,
+                        },
+                        evaluate: (
+                            output: {getAmount: () => bigint},
+                            target: typeof expected,
+                        ) => {
+                            evaluationExpected = target;
+                            return Effect.succeed({
                                 result: output.getAmount(),
                                 expected: target.amount,
                                 label: 'TP',
-                            },
-                        ];
+                            });
+                        },
+                        aggregates: [Classify.precision()] as const,
                     },
                 },
-                {variant: 'A'},
-            ).pipe(Stream.runCollect);
+            };
+            const results = yield* Test.all(suite, {variant: 'A'}).pipe(
+                Stream.runCollect,
+            );
             const repository = yield* TestRepository;
             const {run} = yield* repository.withTestRun(
                 {name: 'original-values', variant: 'A'},
-                run => repository.insertTestResults(results, run, schemas),
+                run => repository.insertTestResults(results, run, suite),
             );
             const saved = yield* repository
-                .getTestResultsStream(run, schemas)
+                .getTestResultsStream(run, suite)
                 .pipe(Stream.runCollect);
             expect(programInput).toBe(input);
             expect(evaluationExpected).toBe(expected);
-            expect(results[0].input).toBe(input);
+            // Results carry detached copies; see the shared-value mutation test.
+            expect(results[0].input).toStrictEqual(input);
             expect(saved).toEqual(results);
             expect(saved[0].input.at).toBeInstanceOf(Date);
             expect(
@@ -198,6 +205,57 @@ it.effect(
 );
 
 it.effect(
+    'keeps a result as hashed when a later evaluation mutates the shared value',
+    () =>
+        Effect.gen(function* () {
+            const at = '2026-01-01T00:00:00.000Z';
+            const first = whole(Schema.Date);
+            const suite = {
+                name: 'shared-value',
+                schemas: {
+                    testCase: {input: Schema.Date, expected: Schema.Date},
+                },
+                testCases: [{input: new Date(at), expected: new Date(at)}],
+                program: (input: Date) => Effect.succeed(new Date(input)),
+                evaluations: {
+                    first,
+                    mutating: {
+                        ...first,
+                        // Changes the Date that `first` returned as its result.
+                        evaluate: (output: Date, expected: Date) =>
+                            Effect.sync(() => {
+                                output.setUTCFullYear(2000);
+                                return {result: output, expected, label: 'TP'};
+                            }),
+                    },
+                },
+            };
+            const results = yield* Test.all(suite).pipe(Stream.runCollect);
+            const [unmutated] = yield* Test.all({
+                ...suite,
+                evaluations: {first},
+            }).pipe(Stream.runCollect);
+            const repository = yield* TestRepository;
+            const {run} = yield* repository.withTestRun(
+                {name: suite.name, variant: 'default'},
+                run => repository.insertTestResults(results, run, suite),
+            );
+            const [snapshot] = yield* repository.commitTestRuns([run]);
+            expect({
+                results: results.map(({result}) => result.toISOString()),
+                firstId: results[0].id,
+                saved: yield* repository
+                    .getTestResultsStream(snapshot, suite)
+                    .pipe(Stream.runCollect),
+            }).toEqual({
+                results: [at, '2000-01-01T00:00:00.000Z'],
+                firstId: unmutated.id,
+                saved: results,
+            });
+        }).pipe(Effect.provide(TestRepository.TestLayer)),
+);
+
+it.effect(
     'hashes encoded records independently of object key order and retains array order',
     () =>
         Effect.gen(function* () {
@@ -208,17 +266,20 @@ it.effect(
             const first = {values: {a: 1n, b: 2n}, sequence: [1n, 2n]};
             const reordered = {sequence: [1n, 2n], values: {b: 2n, a: 1n}};
             const reversed = {...first, sequence: [2n, 1n]};
+            const equals = Schema.toEquivalence(Value);
             const suite = {
                 name: 'stable-json',
-                schemas: {
-                    testCase: {input: Value, expected: Value},
-                    evaluation: {result: Value, expected: Value},
-                },
+                schemas: {testCase: {input: Value, expected: Value}},
                 variants: {
                     A: {
                         program: (input: typeof Value.Type) =>
                             Effect.succeed(input),
                     },
+                },
+                evaluations: {
+                    value: whole(Value, (output, expected) =>
+                        equals(output, expected) ? 'TP' : 'FP',
+                    ),
                 },
             };
             const results = yield* Test.all(
@@ -253,76 +314,92 @@ it.effect(
         }),
 );
 
-it.effect.each([
-    {name: 'null', Value: Schema.NullOr(Schema.BigInt), nil: null},
-    {
-        name: 'undefined',
-        Value: Schema.UndefinedOr(Schema.BigInt),
-        nil: undefined,
-    },
-])(
-    'classifies bigint values and $name using their original values',
-    ({Value, nil}) =>
+it.effect(
+    'gives results that differ only in score different IDs, including a missing score and 0',
+    () =>
         Effect.gen(function* () {
-            const results = yield* Test.all({
-                name: 'nil',
-                schemas: {
-                    testCase: {input: Value, expected: Value},
-                    evaluation: {result: Value, expected: Value},
-                },
-                testCases: [
-                    {input: 1n, expected: 1n},
-                    {input: nil, expected: nil},
-                    {input: 1n, expected: nil},
-                    {input: nil, expected: 1n},
-                    {input: 2n, expected: 1n},
-                ],
-                program: (value: bigint | null | undefined) =>
-                    Effect.succeed(value),
-            }).pipe(Stream.runCollect);
-            expect(results.map(result => result.label)).toEqual([
-                'TP',
-                'TN',
-                'FP',
-                'FN',
-                'FP',
-            ]);
+            const ids = yield* Effect.forEach([undefined, 0, 1], score =>
+                Test.all({
+                    name: 'score-identity',
+                    schemas: {
+                        testCase: {
+                            input: Schema.Finite,
+                            expected: Schema.Finite,
+                        },
+                    },
+                    testCases: [{input: 1, expected: 1}],
+                    program: (input: number) => Effect.succeed(input),
+                    evaluations: {
+                        error: {
+                            schemas: {
+                                result: Schema.Finite,
+                                expected: Schema.Finite,
+                            },
+                            evaluate: (output, expected) =>
+                                Effect.succeed({
+                                    result: output,
+                                    expected,
+                                    label: 'TP',
+                                    score,
+                                }),
+                            aggregates: [Classify.precision()],
+                        },
+                    },
+                }).pipe(
+                    Stream.runCollect,
+                    Effect.map(([result]) => result.id),
+                ),
+            );
+            expect(new Set(ids).size).toBe(3);
         }),
 );
 
-it.effect(
-    'requires an explicit evaluator when result and expected use different schemas',
-    () =>
-        Effect.gen(function* () {
-            let calls = 0;
-            const exit = yield* Test.all({
-                name: 'different-schemas',
-                schemas: {
-                    testCase: {input: Schema.Finite, expected: Schema.BigInt},
-                    evaluation: {
-                        result: Schema.BigIntFromString,
-                        expected: Schema.BigInt,
+it.effect.each([
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+])('rejects the score %s with an error that names the evaluation', score =>
+    Effect.gen(function* () {
+        const error = yield* Test.all({
+            name: 'non-finite-score',
+            schemas: {
+                testCase: {input: Schema.Finite, expected: Schema.Finite},
+            },
+            testCases: [{input: 1, expected: 1}],
+            program: (input: number) => Effect.succeed(input),
+            evaluations: {
+                error: {
+                    schemas: {
+                        result: Schema.Finite,
+                        expected: Schema.Finite,
                     },
+                    evaluate: (output, expected) =>
+                        Effect.succeed({
+                            result: output,
+                            expected,
+                            label: 'TP',
+                            score,
+                        }),
+                    aggregates: [Classify.precision()],
                 },
-                testCases: [{input: 1, expected: 1n}],
-                program: () =>
-                    Effect.sync(() => {
-                        calls++;
-                        return 1n;
-                    }),
-            }).pipe(Stream.runDrain, Effect.exit);
-            expect({failed: Exit.isFailure(exit), calls}).toEqual({
-                failed: true,
-                calls: 0,
-            });
-        }),
+            },
+        }).pipe(Stream.runDrain, Effect.flip);
+        expect(error).toMatchObject({
+            _tag: 'TestValueError',
+            suite: 'non-finite-score',
+            caseNumber: 1,
+            evaluation: 'error',
+            field: 'evaluation.score',
+            operation: 'encode',
+        });
+    }),
 );
 
 const invalidInputs: ReadonlyArray<{
     name: string;
     schema: Schema.Codec<unknown, unknown>;
     value: unknown;
-    operation: TestValueError['operation'];
+    operation: 'encode' | 'roundTrip';
 }> = [
     {
         name: 'bigint without a known encoding',
@@ -364,15 +441,10 @@ it.effect.each(invalidInputs)(
             let calls = 0;
             const error = yield* Test.all({
                 name: 'invalid-input',
-                schemas: {
-                    testCase: {input: schema, expected: Schema.Finite},
-                    evaluation: {
-                        result: Schema.Finite,
-                        expected: Schema.Finite,
-                    },
-                },
+                schemas: {testCase: {input: schema, expected: Schema.Finite}},
                 testCases: [{input: value, expected: 1}],
                 program: () => Effect.sync(() => ++calls),
+                evaluations: {value: whole(Schema.Finite)},
             }).pipe(Stream.runDrain, Effect.flip);
             expect({calls, error}).toMatchObject({
                 calls: 0,
@@ -398,21 +470,22 @@ it.effect.each(['result', 'expected'] as const)(
             const emitted: Test.TestResult[] = [];
             const error = yield* Test.all({
                 name: 'invalid-evaluation-value',
-                schemas: {
-                    testCase: {input: Schema.Finite, expected: Value},
-                    evaluation: {result: Value, expected: Value},
-                },
+                schemas: {testCase: {input: Schema.Finite, expected: Value}},
                 testCases: [{input: 1, expected: 1n}],
                 program: () => Effect.succeed(1n),
-                evaluate: (result, expected) => [
-                    {key: 'first', result, expected, label: 'TP'},
-                    {
-                        key: 'second',
-                        result: field === 'result' ? -1n : result,
-                        expected: field === 'expected' ? -1n : expected,
-                        label: 'FP',
+                evaluations: {
+                    first: whole(Value),
+                    second: {
+                        schemas: {result: Value, expected: Value},
+                        evaluate: (output, expected) =>
+                            Effect.succeed({
+                                result: field === 'result' ? -1n : output,
+                                expected: field === 'expected' ? -1n : expected,
+                                label: 'FP',
+                            }),
+                        aggregates: [Classify.precision()],
                     },
-                ],
+                },
             }).pipe(
                 Stream.tap(result =>
                     Effect.sync(() => {
@@ -428,7 +501,7 @@ it.effect.each(['result', 'expected'] as const)(
                     _tag: 'TestValueError',
                     suite: 'invalid-evaluation-value',
                     caseNumber: 1,
-                    key: 'second',
+                    evaluation: 'second',
                     field: `evaluation.${field}`,
                     operation: 'encode',
                 },
@@ -441,27 +514,26 @@ it.effect(
     () =>
         Effect.gen(function* () {
             const Value = Schema.Union([Schema.BigInt, Schema.String]);
-            const schemas = {
-                testCase: {input: Schema.Finite},
-                evaluation: {result: Value, expected: Value},
+            const suite = {
+                name: 'lossy-result',
+                schemas: {testCase: {input: Schema.Finite}},
+                evaluations: {amount: whole(Value)},
             };
             const repository = yield* TestRepository;
             const result: Test.TestResult<number, string, string> = {
                 id: 'lossy',
                 hashTestCase: 'case',
-                key: 'amount',
+                evaluation: 'amount',
                 ordering: 0,
-                resultOrdering: 0,
                 label: 'TP',
                 input: 1,
                 result: '123',
                 expected: '123',
                 tags: [],
-                timeMillis: 1,
             };
             const saveError = yield* repository
                 .withTestRun({name: 'lossy-result', variant: 'A'}, run =>
-                    repository.insertTestResult(result, run, schemas),
+                    repository.insertTestResult(result, run, suite),
                 )
                 .pipe(Effect.flip);
             const run = Option.getOrThrow(
@@ -470,10 +542,15 @@ it.effect(
                     variant: 'A',
                 }),
             );
-            const testRun = yield* Stream.make(result).pipe(
-                Test.runCollectRecord(run),
-            );
-            const displayError = yield* Show.summarize({testRun, schemas}).pipe(
+            const displayError = yield* Show.prepareSummary(
+                Stream.make({
+                    testResult: result,
+                    previousTestResult: Option.none(),
+                }),
+                {suite},
+            ).pipe(
+                Effect.scoped,
+                Effect.provide(NodeServices.layer),
                 Effect.flip,
             );
             const commitError = yield* repository
@@ -491,7 +568,7 @@ it.effect(
                 ),
                 state: run.state,
                 saved: yield* repository
-                    .getTestResultsStream(run, schemas)
+                    .getTestResultsStream(run, suite)
                     .pipe(Stream.runCollect),
                 commit: commitError._tag,
             }).toEqual({
@@ -524,8 +601,8 @@ it.effect.each(
             const repository = yield* TestRepository;
             const schemas = {
                 testCase: {input: Schema.Finite, expected: Schema.Finite},
-                evaluation: {result: Schema.Finite, expected: Schema.Finite},
             };
+            const evaluations = {result: whole(Schema.Finite)};
             let calls = 0;
             const save = (name: string, variant: string, value: number) =>
                 repository.withTestRun({name, variant}, run =>
@@ -533,6 +610,7 @@ it.effect.each(
                         {
                             name,
                             schemas,
+                            evaluations,
                             testCases: [
                                 {input: value, expected: value, tags: [name]},
                             ],
@@ -550,7 +628,10 @@ it.effect.each(
                     ).pipe(
                         Stream.runCollect,
                         Effect.flatMap(results =>
-                            repository.insertTestResults(results, run, schemas),
+                            repository.insertTestResults(results, run, {
+                                schemas,
+                                evaluations,
+                            }),
                         ),
                     ),
                 );
@@ -571,10 +652,10 @@ it.effect.each(
                     ],
                     decoded: [
                         yield* repository
-                            .getTestResultsStream(from, schemas)
+                            .getTestResultsStream(from, {schemas, evaluations})
                             .pipe(Stream.runCollect),
                         yield* repository
-                            .getTestResultsStream(to, schemas)
+                            .getTestResultsStream(to, {schemas, evaluations})
                             .pipe(Stream.runCollect),
                     ],
                 };
@@ -585,33 +666,46 @@ it.effect.each(
                 Schema.makeFilter(value => value !== invalid),
             );
             const incompatible = {
-                testCase: {
-                    input: field === 'testCase.input' ? Allowed : Schema.Finite,
+                name: 'incompatible',
+                schemas: {
+                    testCase: {
+                        input:
+                            field === 'testCase.input'
+                                ? Allowed
+                                : Schema.Finite,
+                    },
                 },
-                evaluation: {
-                    result:
-                        field === 'evaluation.result' ? Allowed : Schema.Finite,
-                    expected:
-                        field === 'evaluation.expected'
-                            ? Allowed
-                            : Schema.Finite,
+                evaluations: {
+                    result: {
+                        ...whole(Schema.Finite),
+                        schemas: {
+                            result:
+                                field === 'evaluation.result'
+                                    ? Allowed
+                                    : Schema.Finite,
+                            expected:
+                                field === 'evaluation.expected'
+                                    ? Allowed
+                                    : Schema.Finite,
+                        },
+                    },
                 },
             };
             const comparison = yield* Test.compareRuns({
                 from,
                 to,
-                schemas: incompatible,
+                suite: incompatible,
             }).pipe(Stream.runDrain, Effect.flip);
             const summary = yield* Test.summarizeRun({
                 run: side === 'from' ? from : to,
-                schemas: incompatible,
+                suite: incompatible,
             }).pipe(Effect.flip);
             expect([comparison, summary]).toMatchObject(
                 Array.from({length: 2}, () => ({
                     _tag: 'TestValueError',
                     suite: side === 'from' ? from.name : to.name,
                     caseNumber: 1,
-                    key: 'result',
+                    evaluation: 'result',
                     field,
                     operation: 'decode',
                     cause: {_tag: 'SchemaError'},

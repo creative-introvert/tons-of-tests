@@ -5,14 +5,26 @@ import {Effect, Layer, Schema, Sink, Stdio} from 'effect';
 
 import {effectNoDeps} from './index.js';
 
+/** Compares the whole number, as the suites did before evaluations. */
+const result = {
+    schemas: {result: Schema.Finite, expected: Schema.Finite},
+    evaluate: (output: number, expected: number) =>
+        Effect.succeed({
+            result: output,
+            expected,
+            label: output === expected ? 'TP' : 'FP',
+        }),
+    aggregates: [PT.Classify.precision()] as const,
+};
+
 const config = {
     dbPath: ':memory:',
     testSuite: {
         name: 'history',
         schemas: {
             testCase: {input: Schema.Finite, expected: Schema.Finite},
-            evaluation: {result: Schema.Finite, expected: Schema.Finite},
         },
+        evaluations: {result},
         testCases: [],
         variants: {},
     },

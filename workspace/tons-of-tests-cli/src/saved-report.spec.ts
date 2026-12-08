@@ -37,17 +37,38 @@ const Value = Schema.Struct({
     at: Schema.Date,
     score: Score,
 });
-const schemas = {
-    testCase: {input: Value, expected: Value},
-    evaluation: {result: Value, expected: Value},
+const schemas = {testCase: {input: Value, expected: Value}};
+const valueEvaluation = {
+    schemas: {result: Value, expected: Value},
+    evaluate: (output: typeof Value.Type, expected: typeof Value.Type) =>
+        Effect.succeed({result: output, expected, label: 'TP'}),
+    aggregates: [
+        PT.Label.count({label: 'TP'}),
+        PT.Label.count({label: 'FP'}),
+    ] as const,
 };
+const evaluations = {primary: valueEvaluation, detail: valueEvaluation};
 const firstAmount = 9_007_199_254_740_993n;
 
+/** Summaries as plain values; `format` functions don't compare by value. */
+const view = (summaries: ReadonlyArray<PT.Test.EvaluationSummary>) =>
+    summaries.map(({evaluation, cases, aggregates}) => ({
+        evaluation,
+        cases,
+        aggregates: Object.fromEntries(
+            aggregates.map(({name, value}) => [
+                name,
+                Option.getOrUndefined(value),
+            ]),
+        ),
+    }));
+
 it.effect(
-    'compares rich saved runs across batches and suites without executing or changing baselines',
+    'compares rich saved runs across batches without executing or changing baselines',
     () =>
         Effect.gen(function* () {
             const repository = yield* PT.TestRepository.TestRepository;
+            const suite = {schemas, evaluations};
             const makeResults = (
                 side: 'from' | 'to',
             ): PT.Test.TestResult<
@@ -62,19 +83,18 @@ it.effect(
                         at: new Date(Date.UTC(2026, 0, 1) + index * 86_400_000),
                         score: 1_000 + index,
                     };
-                    return ['primary', 'detail'].map((key, resultOrdering) => {
+                    return ['primary', 'detail'].map(evaluation => {
                         const failed =
                             (side === 'to' &&
                                 index < 60 &&
-                                key === 'primary') ||
+                                evaluation === 'primary') ||
                             (side === 'from' && index === 0);
-                        const label: PT.Classify.Label = failed ? 'FP' : 'TP';
+                        const label: PT.Label.Label = failed ? 'FP' : 'TP';
                         return {
-                            id: `${side}:${index}:${key}`,
+                            id: `${side}:${index}:${evaluation}`,
                             hashTestCase: `case:${index}`,
-                            key,
+                            evaluation,
                             ordering,
-                            resultOrdering,
                             input,
                             result: {
                                 ...input,
@@ -86,27 +106,22 @@ it.effect(
                                 side === 'to' || index === 0
                                     ? ['visible']
                                     : ['old'],
-                            timeMillis: index + (side === 'to' ? 101 : 1),
                         };
                     });
                 }).flat();
             const {run: cachedFrom} = yield* repository.withTestRun(
-                {name: 'archive-suite', variant: 'A'},
+                {name: 'reader-suite', variant: 'A'},
                 run =>
                     repository.insertTestResults(
                         makeResults('from'),
                         run,
-                        schemas,
+                        suite,
                     ),
             );
             const {run: cachedTo} = yield* repository.withTestRun(
-                {name: 'current-suite', variant: 'B'},
+                {name: 'reader-suite', variant: 'B'},
                 run =>
-                    repository.insertTestResults(
-                        makeResults('to'),
-                        run,
-                        schemas,
-                    ),
+                    repository.insertTestResults(makeResults('to'), run, suite),
             );
             const [savedFrom, savedTo] = yield* repository.commitTestRuns([
                 cachedFrom,
@@ -118,6 +133,7 @@ it.effect(
                 testSuite: {
                     name: 'reader-suite',
                     schemas,
+                    evaluations,
                     testCases: [],
                     program: (input: typeof Value.Type) =>
                         Effect.sync(() => {
@@ -136,26 +152,20 @@ it.effect(
             );
             const snapshot = Effect.gen(function* () {
                 return {
-                    runs: [
-                        yield* repository.listTestRuns({
-                            name: from.name,
-                            limit: 100,
-                        }),
-                        yield* repository.listTestRuns({
-                            name: to.name,
-                            limit: 100,
-                        }),
-                    ],
+                    runs: yield* repository.listTestRuns({
+                        name: 'reader-suite',
+                        limit: 100,
+                    }),
                     baselines: [
                         yield* repository.getBaselineTestRun(from),
                         yield* repository.getBaselineTestRun(to),
                     ],
                     results: [
                         yield* repository
-                            .getTestResultsStream(from, schemas)
+                            .getTestResultsStream(from, suite)
                             .pipe(Stream.runCollect),
                         yield* repository
-                            .getTestResultsStream(to, schemas)
+                            .getTestResultsStream(to, suite)
                             .pipe(Stream.runCollect),
                     ],
                 };
@@ -169,34 +179,37 @@ it.effect(
             });
             const chunks = yield* report.chunks.pipe(Stream.runCollect);
             const output = chunks.join('');
+            // Aggregates cover all filtered results, including unchanged ones.
             expect({
                 count: report.count,
-                current: report.stats,
-                previous: Option.getOrThrow(report.previousStats),
+                after: view(report.after),
+                before: view(Option.getOrThrow(report.before)),
             }).toEqual({
                 count: 63,
-                current: new PT.Classify.Stats({
-                    counts: {TP: 2, TN: 0, FP: 59, FN: 0},
-                    total: 61,
-                    testCases: 60,
-                    precision: 2 / 61,
-                    recall: 1,
-                    timeMin: Option.some(102),
-                    timeMax: Option.some(161),
-                    timeMean: Option.some(131.5),
-                    timeMedian: Option.some(131.5),
-                }),
-                previous: new PT.Classify.Stats({
-                    counts: {TP: 59, TN: 0, FP: 2, FN: 0},
-                    total: 61,
-                    testCases: 60,
-                    precision: 59 / 61,
-                    recall: 1,
-                    timeMin: Option.some(1),
-                    timeMax: Option.some(60),
-                    timeMean: Option.some(30.5),
-                    timeMedian: Option.some(30.5),
-                }),
+                after: [
+                    {
+                        evaluation: 'primary',
+                        cases: 60,
+                        aggregates: {'count:TP': 1, 'count:FP': 59},
+                    },
+                    {
+                        evaluation: 'detail',
+                        cases: 60,
+                        aggregates: {'count:TP': 60, 'count:FP': 0},
+                    },
+                ],
+                before: [
+                    {
+                        evaluation: 'primary',
+                        cases: 1,
+                        aggregates: {'count:TP': 0, 'count:FP': 1},
+                    },
+                    {
+                        evaluation: 'detail',
+                        cases: 1,
+                        aggregates: {'count:TP': 0, 'count:FP': 1},
+                    },
+                ],
             });
             expect(
                 chunks.flatMap(chunk =>
@@ -212,10 +225,8 @@ it.effect(
                 'removed',
                 'removed',
             ]);
-            expect(output).toContain(
-                `from: archive-suite / A / run:${from.id}`,
-            );
-            expect(output).toContain(`to: current-suite / B / run:${to.id}`);
+            expect(output).toContain(`from: reader-suite / A / run:${from.id}`);
+            expect(output).toContain(`to: reader-suite / B / run:${to.id}`);
             expect(output).toContain('"9007199254741053"');
             expect(output).toContain('"2026-01-01T00:00:00.000Z"');
             expect(output).toContain('"2026-03-02T00:00:00.000Z"');
@@ -223,7 +234,7 @@ it.effect(
             expect(output).not.toContain('"score": 1060');
 
             const decoded = {rows: 0, bigint: 0, dates: 0, scores: 0};
-            const comparisons = PT.Test.compareRuns({from, to, schemas}).pipe(
+            const comparisons = PT.Test.compareRuns({from, to, suite}).pipe(
                 Stream.filter(row => {
                     const result = row._tag === 'OnlyFrom' ? row.from : row.to;
                     decoded.rows++;
@@ -242,7 +253,7 @@ it.effect(
             const direct = yield* PT.Show.prepareComparison(comparisons, {
                 from: Option.some(from),
                 to,
-                schemas,
+                suite: config.testSuite,
             });
             expect({
                 decoded,
@@ -263,22 +274,28 @@ it.effect(
 it.effect('renders a saved added row whose input is null', () =>
     Effect.gen(function* () {
         const repository = yield* PT.TestRepository.TestRepository;
-        const schemas = {
-            testCase: {input: Schema.Null, expected: Schema.Finite},
-            evaluation: {result: Schema.Finite, expected: Schema.Finite},
+        const suite = {
+            name: 'null-input',
+            schemas: {testCase: {input: Schema.Null}},
+            evaluations: {
+                'null-input': {
+                    schemas: {result: Schema.Finite, expected: Schema.Finite},
+                    evaluate: (output: number, expected: number) =>
+                        Effect.succeed({result: output, expected, label: 'TP'}),
+                    aggregates: [PT.Classify.precision()] as const,
+                },
+            },
         };
         const result: PT.Test.TestResult<null, number, number> = {
             id: 'added-null',
             hashTestCase: 'null-case',
-            key: 'null-input',
+            evaluation: 'null-input',
             ordering: 0,
-            resultOrdering: 0,
             input: null,
             result: 1,
             expected: 1,
             label: 'TP',
             tags: [],
-            timeMillis: 3,
         };
         const {run: cachedFrom} = yield* repository.withTestRun(
             {name: 'empty-source', variant: 'A'},
@@ -286,15 +303,15 @@ it.effect('renders a saved added row whose input is null', () =>
         );
         const {run: cachedTo} = yield* repository.withTestRun(
             {name: 'null-target', variant: 'B'},
-            run => repository.insertTestResult(result, run, schemas),
+            run => repository.insertTestResult(result, run, suite),
         );
         const [from, to] = yield* repository.commitTestRuns([
             cachedFrom,
             cachedTo,
         ]);
         const report = yield* PT.Show.prepareComparison(
-            PT.Test.compareRuns({from, to, schemas}),
-            {from: Option.some(from), to, schemas},
+            PT.Test.compareRuns({from, to, suite}),
+            {from: Option.some(from), to, suite},
         );
         const output = (yield* report.chunks.pipe(Stream.runCollect)).join('');
         expect(report.count).toBe(1);
@@ -312,15 +329,22 @@ it.effect('renders a saved added row whose input is null', () =>
 );
 
 it.effect.each(['from', 'to'] as const)(
-    'attributes a rendering failure to the %s suite and removes its temporary file',
+    'fails rendering on the %s side and removes its temporary file',
     side =>
         Effect.gen(function* () {
             const repository = yield* PT.TestRepository.TestRepository;
             const fs = yield* FileSystem.FileSystem;
             const files: string[] = [];
-            const schemas = {
-                testCase: {input: Schema.Finite},
-                evaluation: {result: Schema.Finite, expected: Schema.Finite},
+            const number = {
+                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                evaluate: (output: number, expected: number) =>
+                    Effect.succeed({result: output, expected, label: 'TP'}),
+                aggregates: [PT.Classify.precision()] as const,
+            };
+            const suite = {
+                name: 'codec-suite',
+                schemas: {testCase: {input: Schema.Finite}},
+                evaluations: {number},
             };
             const makeResults = (
                 current: 'from' | 'to',
@@ -328,33 +352,27 @@ it.effect.each(['from', 'to'] as const)(
                 [0, 1].map(ordering => ({
                     id: `${current}:${ordering}`,
                     hashTestCase: `case:${ordering}`,
-                    key: 'number',
+                    evaluation: 'number',
                     ordering,
-                    resultOrdering: 0,
                     input: ordering,
                     result: current === side && ordering === 1 ? -1 : ordering,
                     expected: ordering,
                     label: 'TP',
                     tags: [],
-                    timeMillis: 1,
                 }));
             const {run: cachedFrom} = yield* repository.withTestRun(
-                {name: 'source-codec-suite', variant: 'A'},
+                {name: 'codec-suite', variant: 'A'},
                 run =>
                     repository.insertTestResults(
                         makeResults('from'),
                         run,
-                        schemas,
+                        suite,
                     ),
             );
             const {run: cachedTo} = yield* repository.withTestRun(
-                {name: 'target-codec-suite', variant: 'B'},
+                {name: 'codec-suite', variant: 'B'},
                 run =>
-                    repository.insertTestResults(
-                        makeResults('to'),
-                        run,
-                        schemas,
-                    ),
+                    repository.insertTestResults(makeResults('to'), run, suite),
             );
             const [from, to] = yield* repository.commitTestRuns([
                 cachedFrom,
@@ -364,15 +382,20 @@ it.effect.each(['from', 'to'] as const)(
                 Schema.makeFilter(value => value >= 0),
             );
             const error = yield* PT.Show.prepareComparison(
-                PT.Test.compareRuns({from, to, schemas}),
+                PT.Test.compareRuns({from, to, suite}),
                 {
                     from: Option.some(from),
                     to,
-                    schemas: {
-                        ...schemas,
-                        evaluation: {
-                            ...schemas.evaluation,
-                            result: NonNegative,
+                    suite: {
+                        ...suite,
+                        evaluations: {
+                            number: {
+                                ...number,
+                                schemas: {
+                                    ...number.schemas,
+                                    result: NonNegative,
+                                },
+                            },
                         },
                     },
                 },
@@ -393,9 +416,9 @@ it.effect.each(['from', 'to'] as const)(
             );
             expect(error).toMatchObject({
                 _tag: 'TestValueError',
-                suite: side === 'from' ? from.name : to.name,
+                suite: 'codec-suite',
                 caseNumber: 2,
-                key: 'number',
+                evaluation: 'number',
                 field: 'evaluation.result',
                 operation: 'encode',
                 cause: {_tag: 'SchemaError'},
@@ -409,10 +432,10 @@ it.effect.each(['from', 'to'] as const)(
                 ],
                 results: [
                     yield* repository
-                        .getTestResultsStream(from, schemas)
+                        .getTestResultsStream(from, suite)
                         .pipe(Stream.runCollect),
                     yield* repository
-                        .getTestResultsStream(to, schemas)
+                        .getTestResultsStream(to, suite)
                         .pipe(Stream.runCollect),
                 ],
             }).toEqual({
@@ -425,7 +448,7 @@ it.effect.each(['from', 'to'] as const)(
 );
 
 it.effect(
-    'current label settings change saved CLI reports without changing snapshot bytes, labels, IDs, or comparisons',
+    'current label valences change saved CLI reports without changing snapshot bytes, labels, IDs, or comparisons',
     () =>
         Effect.gen(function* () {
             const fs = yield* FileSystem.FileSystem;
@@ -437,7 +460,6 @@ it.effect(
             };
             const schemas = {
                 testCase: {input: Schema.Finite, expected: Schema.Finite},
-                evaluation: {result: Schema.Finite, expected: Schema.Finite},
             };
             let calls = 0;
             const program = (input: number) =>
@@ -445,42 +467,66 @@ it.effect(
                     calls++;
                     return input;
                 });
+            const answer = (
+                labels: Record<number, string>,
+                valences: {
+                    timeout: PT.Valence.Valence;
+                    unavailable: PT.Valence.Valence;
+                },
+            ) => ({
+                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                evaluate: (output: number, expected: number) =>
+                    Effect.succeed({
+                        result: output,
+                        expected,
+                        label: labels[output] ?? 'TP',
+                    }),
+                aggregates: [
+                    PT.Label.count({
+                        label: 'failure-timeout',
+                        valence: valences.timeout,
+                    }),
+                    PT.Label.count({
+                        label: 'failure-unavailable',
+                        valence: valences.unavailable,
+                    }),
+                ] as const,
+            });
+            const negative = {
+                timeout: PT.Valence.NEGATIVE,
+                unavailable: PT.Valence.NEGATIVE,
+            };
             const [from, to] = yield* Effect.gen(function* () {
                 const repository = yield* PT.TestRepository.TestRepository;
                 const save = (
                     variant: string,
                     labels: Record<number, string>,
-                ) =>
-                    repository.withTestRun(
-                        {name: 'saved-label-settings', variant},
+                ) => {
+                    const suite = {
+                        name: 'saved-label-settings',
+                        schemas,
+                        program,
+                        testCases: Object.keys(labels).map(key => ({
+                            input: Number(key),
+                            expected: Number(key),
+                        })),
+                        evaluations: {answer: answer(labels, negative)},
+                    };
+                    return repository.withTestRun(
+                        {name: suite.name, variant},
                         run =>
-                            PT.Test.all({
-                                name: 'saved-label-settings',
-                                schemas,
-                                program,
-                                testCases: Object.keys(labels).map(key => ({
-                                    input: Number(key),
-                                    expected: Number(key),
-                                })),
-                                evaluate: (result, expected) => [
-                                    {
-                                        key: 'answer',
-                                        result,
-                                        expected,
-                                        label: labels[result],
-                                    },
-                                ],
-                            }).pipe(
+                            PT.Test.all(suite).pipe(
                                 Stream.runCollect,
                                 Effect.flatMap(results =>
                                     repository.insertTestResults(
                                         results,
                                         run,
-                                        schemas,
+                                        suite,
                                     ),
                                 ),
                             ),
                     );
+                };
                 const before = yield* save('before', {
                     1: 'failure-timeout',
                     2: 'inconclusive',
@@ -501,56 +547,44 @@ it.effect(
             const bytes = yield* fs.readFile(options.dbPath);
             yield* Effect.gen(function* () {
                 const repository = yield* PT.TestRepository.TestRepository;
+                const reader = {
+                    schemas,
+                    evaluations: {answer: answer({}, negative)},
+                };
                 const stored = Effect.gen(function* () {
                     return {
                         from: yield* repository
-                            .getTestResultsStream(from, schemas)
+                            .getTestResultsStream(from, reader)
                             .pipe(Stream.runCollect),
                         to: yield* repository
-                            .getTestResultsStream(to, schemas)
+                            .getTestResultsStream(to, reader)
                             .pipe(Stream.runCollect),
                         comparisons: yield* PT.Test.compareRuns({
                             from,
                             to,
-                            schemas,
+                            suite: reader,
                         }).pipe(Stream.runCollect),
                     };
                 });
                 const before = yield* stored;
                 const console = yield* Console.Console;
                 const reports: string[] = [];
-                const settings: PT.DisplayConfig.DisplayConfig['labels'][] = [
+                for (const valences of [
+                    negative,
                     {
-                        'failure-timeout': {
-                            color: 'magenta',
-                            valence: 'negative',
-                        },
-                        'failure-unavailable': {
-                            color: 'cyan',
-                            valence: 'negative',
-                        },
+                        timeout: PT.Valence.NEUTRAL,
+                        unavailable: PT.Valence.POSITIVE,
                     },
-                    {
-                        'failure-timeout': {
-                            color: 'yellow',
-                            valence: 'neutral',
-                        },
-                        'failure-unavailable': {
-                            color: 'blue',
-                            valence: 'positive',
-                        },
-                    },
-                ];
-                for (const labels of settings) {
+                ]) {
                     const output: string[] = [];
                     const config = {
                         dbPath: options.dbPath,
-                        displayConfig: {labels},
                         testSuite: {
                             name: 'saved-label-settings',
                             schemas,
                             program,
                             testCases: [],
+                            evaluations: {answer: answer({}, valences)},
                         },
                     };
                     yield* effectNoDeps(config, [
@@ -588,25 +622,32 @@ it.effect(
                     );
                     reports.push(output.join('\n'));
                 }
-                expect(reports[0]).toContain(colors.magenta('failure-timeout'));
-                expect(reports[0]).toContain(
-                    colors.cyan('failure-unavailable'),
-                );
-                expect(reports[1]).toContain(colors.yellow('failure-timeout'));
-                expect(reports[1]).toContain(
-                    colors.blue('failure-unavailable'),
-                );
-                expect(reports[0]).toContain(colors.cyan('1'));
-                expect(reports[1]).toContain(colors.blue('1'));
-                expect(reports[0]).toContain(colors.green('-1'));
-                expect(reports[1]).toContain(colors.yellow('-1'));
+                expect({
+                    negative: [
+                        reports[0].includes(colors.red('failure-timeout')),
+                        reports[0].includes(colors.red('failure-unavailable')),
+                        reports[0].includes(colors.green('-1')),
+                        reports[0].includes(colors.red('1')),
+                    ],
+                    changed: [
+                        reports[1].includes(colors.red('failure-timeout')),
+                        reports[1].includes(
+                            colors.green('failure-unavailable'),
+                        ),
+                        reports[1].includes(colors.green('-1')),
+                        reports[1].includes(colors.green('1')),
+                    ],
+                }).toEqual({
+                    negative: [true, true, true, true],
+                    changed: [false, true, false, true],
+                });
                 expect(reports.map(text => colors.unstyle(text))).toEqual([
                     colors.unstyle(reports[0]),
                     colors.unstyle(reports[0]),
                 ]);
                 const table = colors
                     .unstyle(reports[0])
-                    .split('STATS')[1]
+                    .split('DIFF')[1]
                     .split('\n')
                     .filter(line => line.startsWith('│'))
                     .map(line =>
@@ -615,20 +656,11 @@ it.effect(
                             .slice(1, -1)
                             .map(cell => cell.trim()),
                     );
-                expect(
-                    Object.fromEntries(
-                        table[0].map((label, index) => [
-                            label,
-                            table[1][index],
-                        ]),
-                    ),
-                ).toMatchObject({
-                    results: '2',
-                    added: '1',
-                    removed: '0',
-                    'failure-timeout': '0',
-                    'failure-unavailable': '1',
-                });
+                expect(table).toEqual([
+                    ['evaluation', 'aggregate', 'before', 'after', 'Δ'],
+                    ['answer', 'count:failure-timeout', '1', '0', '-1'],
+                    ['answer', 'count:failure-unavailable', '0', '1', '1'],
+                ]);
                 expect({calls, stored: yield* stored}).toEqual({
                     calls: 6,
                     stored: before,

@@ -1,17 +1,20 @@
 import {createHash} from 'node:crypto';
-import {Clock, Effect, Option, pipe, Schema, Sink, Stream} from 'effect';
+import {Effect, Option, pipe, Schema, Stream} from 'effect';
 
-import {Stats} from '../Classify.js';
 import type {
-    Diff,
-    Evaluate,
+    CheckEvaluations,
+    Evaluations,
+    EvaluationsBound,
+    EvaluationsError,
+    EvaluationsServices,
+    EvaluationSummary,
     InferTestSuite,
     Program,
     SelectedProgram,
     TestCase,
     TestResult,
     TestResultComparison,
-    TestRunResults,
+    TestResultOf,
     TestSuite,
     TestSuiteError,
     TestSuitePrograms,
@@ -24,84 +27,131 @@ import {
     type TestResultSchemas,
     type TestRun,
 } from '../Test.repository.js';
-import {TestRunIncomplete, TestRunNotFound} from '../RepositoryError.js';
+import {
+    type RepositoryError,
+    TestRunIncomplete,
+    TestRunNotFound,
+} from '../RepositoryError.js';
 import type {TestValueError} from '../TestValueError.js';
+import {NEUTRAL, type Valence} from '../Valence.js';
 import {
     makeResultCodec,
     makeValueCodec,
     stringifyJson,
 } from './Test.serialization.js';
-import {count, makeClassify, median, precision, recall} from './Classify.js';
 
 /** Hash already encoded JSON. Object key order does not affect identity. */
 export const makeSha256 = (input: Schema.Json): string =>
     createHash('sha256').update(stringifyJson(input)).digest('hex');
 
+/** Identifies one evaluation's result within its original test case. */
 export const resultKey = ({
     hashTestCase,
-    key,
-}: Pick<TestResult, 'hashTestCase' | 'key'>): string =>
-    JSON.stringify([hashTestCase, key]);
+    evaluation,
+}: Pick<TestResult, 'hashTestCase' | 'evaluation'>): string =>
+    JSON.stringify([hashTestCase, evaluation]);
 
-export const test = Effect.fnUntraced(function* <I, O, T, E, R, A, B>({
-    testCase: {input, expected, tags, ordering},
+const findEvaluationsProblem = (evaluations: unknown): string | undefined => {
+    if (
+        evaluations === null ||
+        typeof evaluations !== 'object' ||
+        Array.isArray(evaluations)
+    ) {
+        return 'evaluations must be a record of evaluations';
+    }
+    const entries = Object.entries(evaluations as EvaluationsBound);
+    if (entries.length === 0) return 'define at least one evaluation';
+    for (const [name, {aggregates}] of entries) {
+        if (name.length === 0) return 'evaluation names must be non-empty';
+        const evaluation = JSON.stringify(name);
+        // `--evaluations` separates names with commas.
+        if (name.includes(',')) {
+            return `evaluation ${evaluation} must not contain a comma`;
+        }
+        if (!Array.isArray(aggregates) || aggregates.length === 0) {
+            return `evaluation ${evaluation} must define at least one aggregate`;
+        }
+        const names = new Set<string>();
+        const labelValences = new Map<string, Valence>();
+        for (const aggregate of aggregates) {
+            if (aggregate.name.length === 0) {
+                return `evaluation ${evaluation} has an aggregate without a name`;
+            }
+            if (names.has(aggregate.name)) {
+                return `evaluation ${evaluation} uses aggregate name ${JSON.stringify(aggregate.name)} twice`;
+            }
+            names.add(aggregate.name);
+            if (
+                aggregate.label === undefined ||
+                aggregate.valence === undefined
+            )
+                continue;
+            const seen = labelValences.get(aggregate.label);
+            if (seen !== undefined && seen !== aggregate.valence) {
+                return `evaluation ${evaluation} gives label ${JSON.stringify(aggregate.label)} two valences`;
+            }
+            labelValences.set(aggregate.label, aggregate.valence);
+        }
+    }
+    return undefined;
+};
+
+/** Dies with an `Error` that names the suite and the problem. */
+const checkEvaluations = (suite: {
+    readonly name: string;
+    readonly evaluations: EvaluationsBound;
+}): Effect.Effect<void> =>
+    Effect.suspend(() => {
+        const problem = findEvaluationsProblem(suite.evaluations);
+        return problem === undefined
+            ? Effect.void
+            : Effect.die(new Error(`${suite.name}: ${problem}`));
+    });
+
+const test = Effect.fnUntraced(function* <I, O, T, E, R>({
+    testCase: {input, expected, tags = [], ordering},
     hashTestCase,
     program,
-    evaluate,
-    encodeResult,
+    evaluations,
+    roundTripResult,
 }: {
     testCase: TestCase<I, T> & {ordering: number};
     hashTestCase: string;
     program: Program<I, O, E, R>;
-    evaluate: Evaluate<O, T, A, B>;
-    encodeResult: ReturnType<typeof makeResultCodec<I, A, B>>['encode'];
+    evaluations: Evaluations<O, T, E, R>;
+    roundTripResult: ReturnType<typeof makeResultCodec<I>>['roundTrip'];
 }) {
-    const t0 = yield* Clock.currentTimeNanos;
-    const result = yield* program(input);
-    const t1 = yield* Clock.currentTimeNanos;
-    const evaluations = evaluate(result, expected);
-    if (evaluations.length === 0) {
-        return yield* Effect.die(
-            new Error('evaluate must return at least one result'),
-        );
-    }
-    const keys = new Set<string>();
-    for (const {key} of evaluations) {
-        if (key.length === 0 || keys.has(key)) {
-            return yield* Effect.die(
-                new Error(
-                    'evaluate must return non-empty keys that are unique within each test case',
-                ),
-            );
-        }
-        keys.add(key);
-    }
-    return yield* Effect.forEach(evaluations, (evaluation, resultOrdering) =>
-        Effect.gen(function* () {
-            const args = {
-                ...evaluation,
+    const output = yield* program(input);
+    const results: TestResult<I>[] = [];
+    for (const [evaluation, {evaluate}] of Object.entries(evaluations)) {
+        const evaluated = yield* evaluate(output, expected);
+        // Emit the detached copies, so later evaluations cannot change a result after hashing.
+        const {encoded, detached} = yield* roundTripResult({
+            hashTestCase,
+            evaluation,
+            ordering,
+            label: evaluated.label,
+            ...(evaluated.score === undefined ? {} : {score: evaluated.score}),
+            input,
+            result: evaluated.result,
+            expected: evaluated.expected,
+            tags,
+        });
+        // Ordering and tags do not change result identity.
+        results.push({
+            ...detached,
+            id: makeSha256({
                 hashTestCase,
-                ordering,
-                resultOrdering,
-                input,
-                tags: tags ?? [],
-                timeMillis: Number(t1 - t0) / 1_000_000,
-            };
-            const encoded = yield* encodeResult(args);
-            // Ordering, tags, and timing do not change result identity.
-            return {
-                ...args,
-                id: makeSha256({
-                    hashTestCase,
-                    key: evaluation.key,
-                    label: evaluation.label,
-                    input: encoded.input,
-                    result: encoded.result,
-                    expected: encoded.expected,
-                }),
-            };
-        }),
-    );
+                evaluation,
+                label: encoded.label,
+                input: encoded.input,
+                result: encoded.result,
+                expected: encoded.expected,
+                ...(encoded.score === undefined ? {} : {score: encoded.score}),
+            }),
+        });
+    }
+    return results;
 });
 
 export function selectVariant<
@@ -209,19 +259,28 @@ export function selectVariant(
     );
 }
 
-export function all<I, O, T, A = O, B = T, S = never>(
-    suite: TestSuite<I, O, T, unknown, unknown, A, B> & InferTestSuite<S>,
+export function all<I, O, T, V extends EvaluationsBound, S = never>(
+    suite: TestSuite<I, O, T, unknown, unknown, CheckEvaluations<O, T, V>> &
+        InferTestSuite<S>,
     options?: {variant?: string | undefined; concurrency?: number | undefined},
 ): Stream.Stream<
-    TestResult<I, A, B>,
+    TestResultOf<I, V>,
     | TestSuiteError<S>
+    | EvaluationsError<V>
     | TestValueError
     | TestVariantRequired
     | TestVariantNotFound,
-    TestSuiteServices<S>
+    TestSuiteServices<S> | EvaluationsServices<V>
 >;
-export function all<I, O, T, A = O, B = T>(
-    suite: TestSuite<I, O, T, unknown, unknown, A, B>,
+export function all<I, O, T>(
+    suite: TestSuite<
+        I,
+        O,
+        T,
+        unknown,
+        unknown,
+        Evaluations<O, T, unknown, unknown>
+    >,
     options: {
         variant?: string | undefined;
         concurrency?: number | undefined;
@@ -230,64 +289,33 @@ export function all<I, O, T, A = O, B = T>(
     return executeAll(suite, options);
 }
 
-const executeAll = <I, O, T, E, R, A = O, B = T>(
-    suite: TestSuite<I, O, T, E, R, A, B>,
+const executeAll = <I, O, T, E, R>(
+    suite: TestSuite<I, O, T, E, R, Evaluations<O, T, E, R>>,
     {
         variant,
         concurrency = 1,
     }: {variant?: string | undefined; concurrency?: number | undefined},
 ): Stream.Stream<
-    TestResult<I, A, B>,
+    TestResult<I>,
     E | TestValueError | TestVariantRequired | TestVariantNotFound,
     R
 > => {
-    if (suite.evaluate === undefined) {
-        if (
-            !Object.is(
-                suite.schemas.evaluation.result,
-                suite.schemas.evaluation.expected,
-            )
-        ) {
-            return Stream.die(
-                new Error(
-                    `${suite.name}: without evaluate, evaluation.result and evaluation.expected must reuse the same schema`,
-                ),
-            );
-        }
-        const classify = makeClassify<A | B, A | B>({
-            isEqual: Schema.toEquivalence(
-                Schema.Union([
-                    suite.schemas.evaluation.result,
-                    suite.schemas.evaluation.expected,
-                ]),
-            ),
-        });
-        return executeAll<I, A, B, E, R, A, B>(
-            {
-                ...suite,
-                evaluate: (result, expected) => [
-                    {
-                        key: 'result',
-                        result,
-                        expected,
-                        label: classify(result, expected),
-                    },
-                ],
-            },
-            {variant, concurrency},
-        );
-    }
-    const {testCases, evaluate, schemas} = suite;
+    const {testCases, evaluations, schemas} = suite;
     const inputCodec = makeValueCodec(schemas.testCase.input);
     const expectedCodec = makeValueCodec(schemas.testCase.expected);
-    const {encode: encodeResult} = makeResultCodec(schemas, suite.name);
     const total = Stream.isStream(testCases) ? undefined : testCases.length;
     const testCases$ = Stream.isStream(testCases)
         ? testCases
         : Stream.fromIterable(testCases);
 
     return Stream.unwrap(
-        Effect.map(selectVariant(suite, variant), ({program}) => {
+        Effect.gen(function* () {
+            yield* checkEvaluations(suite);
+            const {program} = yield* selectVariant(suite, variant);
+            const {roundTrip: roundTripResult} = makeResultCodec(
+                suite,
+                suite.name,
+            );
             const seen = new Set<string>();
             return pipe(
                 testCases$,
@@ -335,8 +363,8 @@ const executeAll = <I, O, T, E, R, A = O, B = T>(
                             testCase,
                             hashTestCase,
                             program,
-                            evaluate,
-                            encodeResult,
+                            evaluations,
+                            roundTripResult,
                         }),
                     {
                         concurrency,
@@ -367,150 +395,54 @@ const executeAll = <I, O, T, E, R, A = O, B = T>(
     );
 };
 
-type StatsAcc = {
-    timesByTestCaseHash: Map<string, number>;
-    counts: Map<string, number>;
-};
-
-const emptyStatsAcc = (): StatsAcc => ({
-    timesByTestCaseHash: new Map(),
-    counts: new Map(Object.entries(Stats.empty().counts)),
-});
-
-type FoldAcc<I, O, T> = {
-    testResultsByKey: Record<string, TestResult<I, O, T>>;
-    testResultKeys: string[];
-    stats: StatsAcc;
-    statsByKey: Map<string, StatsAcc>;
-};
-
-const emptyAcc = <I, O, T>(): FoldAcc<I, O, T> => ({
-    testResultsByKey: {},
-    testResultKeys: [],
-    stats: emptyStatsAcc(),
-    statsByKey: new Map(),
-});
-
-const countResult = (acc: StatsAcc, r: TestResult) => {
-    if (!acc.timesByTestCaseHash.has(r.hashTestCase)) {
-        acc.timesByTestCaseHash.set(r.hashTestCase, r.timeMillis);
-    }
-    acc.counts.set(r.label, (acc.counts.get(r.label) ?? 0) + 1);
-};
-
-const appendResult = <I, O, T>(
-    acc: FoldAcc<I, O, T>,
-    r: TestResult<I, O, T>,
-): FoldAcc<I, O, T> => {
-    const key = resultKey(r);
-    acc.testResultsByKey[key] = r;
-    acc.testResultKeys.push(key);
-    countResult(acc.stats, r);
-    let group = acc.statsByKey.get(r.key);
-    if (group === undefined) {
-        group = emptyStatsAcc();
-        acc.statsByKey.set(r.key, group);
-    }
-    countResult(group, r);
-    return acc;
-};
-
-const finishStats = (acc: StatsAcc): Stats => {
-    const times = [...acc.timesByTestCaseHash.values()];
-    let timeSum = 0;
-    let timeMin = Number.POSITIVE_INFINITY;
-    let timeMax = Number.NEGATIVE_INFINITY;
-    for (const time of times) {
-        timeSum += time;
-        if (time < timeMin) timeMin = time;
-        if (time > timeMax) timeMax = time;
-    }
-    const counts = Object.fromEntries(acc.counts);
-    return new Stats({
-        counts,
-        total: Object.values(counts).reduce((sum, n) => sum + n, 0),
-        testCases: acc.timesByTestCaseHash.size,
-        precision: precision(counts),
-        recall: recall(counts),
-        timeMean:
-            times.length > 0
-                ? Option.some(timeSum / times.length)
-                : Option.none(),
-        timeMin: times.length > 0 ? Option.some(timeMin) : Option.none(),
-        timeMax: times.length > 0 ? Option.some(timeMax) : Option.none(),
-        timeMedian: median(times),
-    });
-};
-
-const finish = <I, O, T>(
-    testRun: TestRun,
-    acc: FoldAcc<I, O, T>,
-): TestRunResults<I, O, T> => {
-    return {
-        ...testRun,
-        testResultsByKey: acc.testResultsByKey,
-        testResultKeys: acc.testResultKeys,
-        testCaseHashes: [...acc.stats.timesByTestCaseHash.keys()],
-        stats: finishStats(acc.stats),
-        statsByKey: new Map(
-            Array.from(acc.statsByKey, ([key, group]) => [
-                key,
-                finishStats(group),
-            ]),
-        ),
-    };
-};
-
-export const runCollectRecord =
-    (testRun: TestRun) =>
-    <I, O, T, E, R>(
-        testResults$: Stream.Stream<TestResult<I, O, T>, E, R>,
-    ): Effect.Effect<TestRunResults<I, O, T>, E, R> =>
-        testResults$.pipe(
-            Stream.run(Sink.reduce(emptyAcc<I, O, T>, appendResult)),
-            Effect.map(acc => finish(testRun, acc)),
-        );
-
-export const filterResults = <I, O, T>(
-    testRun: TestRunResults<I, O, T>,
-    predicate: (result: TestResult<I, O, T>) => boolean,
-): TestRunResults<I, O, T> => {
-    const acc = emptyAcc<I, O, T>();
-    for (const key of testRun.testResultKeys) {
-        const result = testRun.testResultsByKey[key];
-        if (predicate(result)) appendResult(acc, result);
-    }
-    return finish(testRun, acc);
-};
-
-export const diff = ({
-    testRun: {stats},
-    previousTestRun,
-}: {
-    testRun: Pick<TestRunResults, 'stats'>;
-    previousTestRun: Option.Option<Pick<TestRunResults, 'stats'>>;
-}): Diff =>
-    previousTestRun.pipe(
-        Option.match({
-            onNone: () => stats,
-            onSome: ({stats: previousStats}) => ({
-                counts: Object.fromEntries(
-                    [
-                        ...new Set([
-                            ...Object.keys(previousStats.counts),
-                            ...Object.keys(stats.counts),
-                        ]),
-                    ].map(label => [
-                        label,
-                        count(stats.counts, label) -
-                            count(previousStats.counts, label),
-                    ]),
-                ),
-                precision: stats.precision - previousStats.precision,
-                recall: stats.recall - previousStats.recall,
+export const makeRunAggregation = <
+    V extends EvaluationsBound,
+    I = unknown,
+>(suite: {
+    readonly name: string;
+    readonly evaluations: V;
+}): Effect.Effect<{
+    readonly add: (result: TestResultOf<I, V>) => void;
+    readonly finish: () => ReadonlyArray<EvaluationSummary>;
+}> =>
+    Effect.map(checkEvaluations(suite), () => {
+        const groups = Object.entries(suite.evaluations).map(
+            ([evaluation, {valence = NEUTRAL, aggregates}]) => ({
+                evaluation,
+                cases: 0,
+                aggregates: aggregates.map(aggregate => ({
+                    name: aggregate.name,
+                    valence: aggregate.valence ?? valence,
+                    format: aggregate.format,
+                    fold: aggregate.start(),
+                })),
             }),
-        }),
-    );
+        );
+        const byEvaluation = new Map(
+            groups.map(group => [group.evaluation, group]),
+        );
+        return {
+            add: result => {
+                const group = byEvaluation.get(result.evaluation);
+                if (group === undefined) {
+                    throw new Error(
+                        `${suite.name}: cannot aggregate a result of evaluation ${JSON.stringify(result.evaluation)}, which the suite does not define`,
+                    );
+                }
+                group.cases++;
+                for (const {fold} of group.aggregates) fold.step(result);
+            },
+            finish: () =>
+                groups.map(({evaluation, cases, aggregates}) => ({
+                    evaluation,
+                    cases,
+                    aggregates: aggregates.map(({fold, ...aggregate}) => ({
+                        ...aggregate,
+                        value: fold.finish(),
+                    })),
+                })),
+        };
+    });
 
 const requireComplete = Effect.fnUntraced(function* (
     repository: TestRepositoryShape,
@@ -530,34 +462,53 @@ const requireComplete = Effect.fnUntraced(function* (
     return saved.value;
 });
 
-export const compareRuns = <I, A, B>({
+export const compareRuns = <I, V extends TestResultSchemas['evaluations']>({
     from,
     to,
-    schemas,
+    suite,
+    includeOnlyFrom = true,
 }: {
     from: TestRun;
     to: TestRun;
-    schemas: TestResultSchemas<I, A, B>;
-}) =>
+    suite: TestResultSchemas<I, V>;
+    includeOnlyFrom?: boolean | undefined;
+}): Stream.Stream<
+    TestResultComparison<TestResultOf<I, V>>,
+    RepositoryError,
+    TestRepository
+> =>
     Stream.unwrap(
         Effect.gen(function* () {
             const repository = yield* TestRepository;
             const savedFrom = yield* requireComplete(repository, from);
             const savedTo = yield* requireComplete(repository, to);
-            const resultEquals = Schema.toEquivalence(
-                schemas.evaluation.result,
+            const equivalences = new Map(
+                Object.entries(suite.evaluations).map(([name, {schemas}]) => [
+                    name,
+                    {
+                        result: Schema.toEquivalence(schemas.result),
+                        expected: Schema.toEquivalence(schemas.expected),
+                    },
+                ]),
             );
-            const expectedEquals = Schema.toEquivalence(
-                schemas.evaluation.expected,
-            );
+            const isChanged = (a: TestResult, b: TestResult) => {
+                const equals = equivalences.get(b.evaluation);
+                return (
+                    equals === undefined ||
+                    a.label !== b.label ||
+                    a.score !== b.score ||
+                    !equals.result(a.result, b.result) ||
+                    !equals.expected(a.expected, b.expected)
+                );
+            };
             const matchingTo = repository
-                .getTestResultsStream(savedTo, schemas)
+                .getTestResultsStream(savedTo, suite)
                 .pipe(
                     Stream.grouped(50),
                     Stream.mapEffect(
                         Effect.fnUntraced(function* (batch) {
                             const matches = yield* repository
-                                .getTestResultsStream(savedFrom, schemas, batch)
+                                .getTestResultsStream(savedFrom, suite, batch)
                                 .pipe(Stream.runCollect);
                             const byKey = new Map(
                                 matches.map(result => [
@@ -566,7 +517,9 @@ export const compareRuns = <I, A, B>({
                                 ]),
                             );
                             return batch.map(
-                                (to): TestResultComparison<I, A, B> => {
+                                (
+                                    to,
+                                ): TestResultComparison<TestResultOf<I, V>> => {
                                     const from = byKey.get(resultKey(to));
                                     return from === undefined
                                         ? {_tag: 'OnlyTo', to}
@@ -574,16 +527,7 @@ export const compareRuns = <I, A, B>({
                                               _tag: 'Matched',
                                               from,
                                               to,
-                                              changed:
-                                                  from.label !== to.label ||
-                                                  !resultEquals(
-                                                      from.result,
-                                                      to.result,
-                                                  ) ||
-                                                  !expectedEquals(
-                                                      from.expected,
-                                                      to.expected,
-                                                  ),
+                                              changed: isChanged(from, to),
                                           };
                                 },
                             );
@@ -592,50 +536,59 @@ export const compareRuns = <I, A, B>({
                     Stream.flattenIterable,
                 );
             const onlyFrom = repository
-                .getTestResultsStream(savedFrom, schemas)
+                .getTestResultsStream(savedFrom, suite)
                 .pipe(
                     Stream.grouped(50),
                     Stream.mapEffect(
                         Effect.fnUntraced(function* (batch) {
                             const matches = yield* repository
-                                .getTestResultsStream(savedTo, schemas, batch)
+                                .getTestResultsStream(savedTo, suite, batch)
                                 .pipe(Stream.runCollect);
                             const keys = new Set(matches.map(resultKey));
                             return batch
                                 .filter(from => !keys.has(resultKey(from)))
-                                .map((from): TestResultComparison<I, A, B> => ({
-                                    _tag: 'OnlyFrom',
-                                    from,
-                                }));
+                                .map(
+                                    (
+                                        from,
+                                    ): TestResultComparison<
+                                        TestResultOf<I, V>
+                                    > => ({
+                                        _tag: 'OnlyFrom',
+                                        from,
+                                    }),
+                                );
                         }),
                     ),
                     Stream.flattenIterable,
                 );
-            return matchingTo.pipe(Stream.concat(onlyFrom));
+            return includeOnlyFrom
+                ? matchingTo.pipe(Stream.concat(onlyFrom))
+                : matchingTo;
         }),
     );
 
-export const summarizeRun = Effect.fnUntraced(function* <I, A, B>({
+export const summarizeRun = Effect.fnUntraced(function* <
+    I,
+    V extends EvaluationsBound,
+>({
     run,
-    schemas,
+    suite,
     predicate,
 }: {
     run: TestRun;
-    schemas: TestResultSchemas<I, A, B>;
-    predicate?: (result: TestResult<I, A, B>) => boolean;
+    suite: TestResultSchemas<I, V> & {readonly name: string};
+    predicate?: (result: TestResultOf<I, V>) => boolean;
 }) {
     const repository = yield* TestRepository;
     const saved = yield* requireComplete(repository, run);
-    return yield* repository.withStats(collector =>
-        Effect.gen(function* () {
-            yield* repository
-                .getTestResultsStream(saved, schemas)
-                .pipe(
-                    Stream.filter(predicate ?? (() => true)),
-                    Stream.grouped(50),
-                    Stream.runForEach(collector.add),
-                );
-            return {run: saved, stats: yield* collector.stats};
-        }),
+    const aggregation = yield* makeRunAggregation<V, I>(suite);
+    yield* repository.getTestResultsStream(saved, suite).pipe(
+        Stream.runForEach(result =>
+            Effect.sync(() => {
+                if (predicate === undefined || predicate(result))
+                    aggregation.add(result);
+            }),
+        ),
     );
+    return aggregation.finish();
 });

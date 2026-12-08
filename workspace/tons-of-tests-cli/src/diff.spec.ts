@@ -17,6 +17,7 @@ import {_commit} from './commit.js';
 import {diff as diffCommand} from './diff.js';
 import {prepareReport} from './test-run.js';
 import {effectNoDeps} from './index.js';
+import {summarizeRuns} from './stats.js';
 
 const services = Layer.mergeAll(
     PT.TestRepository.TestRepository.TestLayer,
@@ -25,14 +26,49 @@ const services = Layer.mergeAll(
 );
 const add = (input: number) => Effect.succeed(input + 1);
 const addTwo = (input: number) => Effect.succeed(input + 2);
+/** An evaluation of the whole number that counts `TP` and `FP` results. */
+const evaluation = (
+    label: (output: number, expected: number) => string = (output, expected) =>
+        output === expected ? 'TP' : 'FP',
+    target: (expected: number) => number = expected => expected,
+) => ({
+    schemas: {result: Schema.Finite, expected: Schema.Finite},
+    evaluate: (output: number, expected: number) =>
+        Effect.succeed({
+            result: output,
+            expected: target(expected),
+            label: label(output, expected),
+        }),
+    aggregates: [
+        PT.Label.count({label: 'TP'}),
+        PT.Label.count({label: 'FP'}),
+    ] as const,
+});
+/** Summaries as plain values; `format` functions don't compare by value. */
+const view = (summaries: ReadonlyArray<PT.Test.EvaluationSummary>) =>
+    summaries.map(({evaluation, cases, aggregates}) => ({
+        evaluation,
+        cases,
+        aggregates: Object.fromEntries(
+            aggregates.map(({name, value}) => [
+                name,
+                Option.getOrUndefined(value),
+            ]),
+        ),
+    }));
+const counts = (cases: number, TP: number, FP: number) => ({
+    evaluation: 'result',
+    cases,
+    aggregates: {'count:TP': TP, 'count:FP': FP},
+});
 const config = {
     dbPath: ':memory:',
     testSuite: {
         name: 'diff',
         schemas: {
             testCase: {input: Schema.Finite, expected: Schema.Finite},
-            evaluation: {result: Schema.Finite, expected: Schema.Finite},
         },
+        evaluations: {result: evaluation()},
         testCases: [
             {input: 1, expected: 2},
             {input: 2, expected: 3},
@@ -42,31 +78,39 @@ const config = {
 };
 
 it.effect.each([
-    {description: 'no baseline', baseline: false, program: add, inputs: [1, 2]},
+    {
+        description: 'no baseline',
+        baseline: false,
+        program: add,
+        count: 2,
+        after: counts(2, 2, 0),
+    },
     {
         description: 'unchanged results',
         baseline: true,
         program: add,
-        inputs: [],
+        count: 0,
+        after: counts(2, 2, 0),
     },
     {
         description: 'all results changed',
         baseline: true,
         program: addTwo,
-        inputs: [1, 2],
+        count: 2,
+        after: counts(2, 0, 2),
     },
     {
         description: 'one result changed',
         baseline: true,
         program: (input: number) =>
             Effect.succeed(input === 1 ? input + 2 : input + 1),
-        inputs: [1],
+        count: 1,
+        after: counts(2, 1, 1),
     },
 ])(
-    'diff selects the correct rows with $description',
-    ({baseline, program, inputs}) =>
+    'diff selects the correct rows and aggregates all results with $description',
+    ({baseline, program, count, after}) =>
         Effect.gen(function* () {
-            const repository = yield* PT.TestRepository.TestRepository;
             if (baseline) {
                 yield* prepareReport({
                     mode: 'summarize',
@@ -80,42 +124,16 @@ it.effect.each([
                 config: {...config, testSuite: {...config.testSuite, program}},
                 cached: false,
             });
-            const current = report.run;
-            const selected = yield* repository
-                .getTestResultsStream(current, config.testSuite.schemas)
-                .pipe(
-                    Stream.filter(row =>
-                        inputs.some(input => input === row.input),
-                    ),
-                    PT.Test.runCollectRecord(current),
-                );
-            const previous = yield* repository.getBaselineTestRun({
-                name: config.testSuite.name,
-                variant: 'default',
-            });
-            const selectedPrevious = Option.isNone(previous)
-                ? Option.none()
-                : Option.some(
-                      yield* repository
-                          .getTestResultsStream(
-                              previous.value,
-                              config.testSuite.schemas,
-                          )
-                          .pipe(
-                              Stream.filter(row =>
-                                  inputs.some(input => input === row.input),
-                              ),
-                              PT.Test.runCollectRecord(previous.value),
-                          ),
-                  );
             expect({
                 count: report.count,
-                stats: report.stats,
-                previous: report.previousStats,
+                after: view(report.after),
+                before: Option.map(report.before, view),
             }).toEqual({
-                count: inputs.length,
-                stats: selected.stats,
-                previous: Option.map(selectedPrevious, run => run.stats),
+                count,
+                after: [after],
+                before: baseline
+                    ? Option.some([counts(2, 2, 0)])
+                    : Option.none(),
             });
         }).pipe(Effect.scoped, Effect.provide(services)),
 );
@@ -135,8 +153,8 @@ it.effect('an empty committed baseline is still a baseline', () =>
         });
         expect({
             count: report.count,
-            previous: Option.map(report.previousStats, stats => stats.total),
-        }).toEqual({count: 2, previous: Option.some(0)});
+            before: Option.map(report.before, view),
+        }).toEqual({count: 2, before: Option.some([counts(0, 0, 0)])});
     }).pipe(Effect.scoped, Effect.provide(services)),
 );
 
@@ -178,7 +196,7 @@ it.effect.each([
     {changed: ['A'], filters: [], count: 1},
     {changed: ['B'], filters: [], count: 1},
     {changed: ['A', 'B'], filters: [], count: 2},
-    {changed: ['A', 'B'], filters: ['--keys', 'missing'], count: 0},
+    {changed: ['A', 'B'], filters: ['--labels', 'TN'], count: 0},
 ])(
     'renders every variant before applying --exit-on-diff ($changed, $count)',
     ({changed, filters, count}) =>
@@ -188,6 +206,7 @@ it.effect.each([
                 testSuite: {
                     name: 'multi-diff',
                     schemas: config.testSuite.schemas,
+                    evaluations: config.testSuite.evaluations,
                     testCases: [{input: 1, expected: 1}],
                     variants: {
                         A: {program: (input: number) => Effect.succeed(input)},
@@ -256,10 +275,7 @@ it.effect(
                 testSuite: {
                     ...config.testSuite,
                     testCases: [{input: 1, expected: 5}],
-                    evaluate: (result: number, expected: number) =>
-                        [
-                            {key: 'budget', result, expected, label: 'FP'},
-                        ] as const,
+                    evaluations: {result: evaluation(() => 'FP')},
                 },
             };
             yield* prepareReport({
@@ -272,15 +288,12 @@ it.effect(
                 ...base,
                 testSuite: {
                     ...base.testSuite,
-                    evaluate: (result: number, expected: number) =>
-                        [
-                            {
-                                key: 'budget',
-                                result,
-                                expected: expected * 2,
-                                label: 'FP',
-                            },
-                        ] as const,
+                    evaluations: {
+                        result: evaluation(
+                            () => 'FP',
+                            expected => expected * 2,
+                        ),
+                    },
                 },
             };
             const report = yield* prepareReport({
@@ -290,22 +303,96 @@ it.effect(
             });
             expect({
                 count: report.count,
-                FP: report.stats.counts.FP,
-                previousFP: Option.map(
-                    report.previousStats,
-                    stats => stats.counts.FP,
-                ),
-            }).toEqual({count: 1, FP: 1, previousFP: Option.some(1)});
+                after: view(report.after),
+                before: Option.map(report.before, view),
+            }).toEqual({
+                count: 1,
+                after: [counts(1, 0, 1)],
+                before: Option.some([counts(1, 0, 1)]),
+            });
         }).pipe(Effect.scoped, Effect.provide(services)),
 );
 
 it.effect(
-    'matches prior results before filtering labels and replaces stale cached keys',
+    'baseline aggregates match stats for the baseline after the next run drops a case',
+    () =>
+        Effect.gen(function* () {
+            // Depends on result order, so it only matches when both read the baseline in saved order.
+            const last = PT.Aggregate.make({
+                name: 'last',
+                initial: () => Option.none<number>(),
+                step: (state, {score}) =>
+                    score === undefined ? state : Option.some(score),
+                finish: state => state,
+            });
+            const base = {
+                ...config,
+                testSuite: {
+                    ...config.testSuite,
+                    evaluations: {
+                        result: {
+                            ...evaluation(),
+                            evaluate: (output: number, expected: number) =>
+                                Effect.succeed({
+                                    result: output,
+                                    expected,
+                                    label: 'TP',
+                                    score: output - 1,
+                                }),
+                            aggregates: [last] as const,
+                        },
+                    },
+                },
+            };
+            yield* prepareReport({
+                mode: 'summarize',
+                config: base,
+                cached: false,
+            });
+            yield* _commit({config: base});
+            const report = yield* prepareReport({
+                mode: 'diff',
+                config: {
+                    ...base,
+                    testSuite: {
+                        ...base.testSuite,
+                        testCases: [base.testSuite.testCases[1]],
+                    },
+                },
+                cached: false,
+            });
+            const [stats] = yield* summarizeRuns({
+                config: base,
+                references: [{_tag: 'Baseline', variant: 'default'}],
+            });
+            const lastOf = (
+                summaries: ReadonlyArray<PT.Test.EvaluationSummary>,
+            ) => view(summaries)[0].aggregates;
+            expect({
+                diff: Option.map(report.before, lastOf),
+                stats: Option.map(stats.summary, ({evaluations}) =>
+                    lastOf(evaluations),
+                ),
+            }).toEqual({
+                diff: Option.some({last: 2}),
+                stats: Option.some({last: 2}),
+            });
+        }).pipe(Effect.scoped, Effect.provide(services)),
+);
+
+it.effect(
+    'matches prior results before filtering labels and fails to read a baseline with a removed evaluation',
     () =>
         Effect.gen(function* () {
             const expected = {budget: 100, need: 2};
-            const classify = PT.Classify.makeClassify({
-                isEqual: Schema.toEquivalence(Schema.Finite),
+            const field = (key: keyof typeof expected) => ({
+                ...evaluation(),
+                evaluate: (output: typeof expected, target: typeof expected) =>
+                    Effect.succeed({
+                        result: output[key],
+                        expected: target[key],
+                        label: output[key] === target[key] ? 'TP' : 'FP',
+                    }),
             });
             const base = {
                 dbPath: ':memory:',
@@ -319,33 +406,12 @@ it.effect(
                                 need: Schema.Finite,
                             }),
                         },
-                        evaluation: {
-                            result: Schema.Finite,
-                            expected: Schema.Finite,
-                        },
                     },
                     testCases: [
                         {input: 'call-1', expected, tags: ['enterprise', 'de']},
                     ],
                     program: (_: string) => Effect.succeed(expected),
-                    evaluate: (
-                        result: typeof expected,
-                        target: typeof expected,
-                    ) =>
-                        [
-                            {
-                                key: 'budget',
-                                result: result.budget,
-                                expected: target.budget,
-                                label: classify(result.budget, target.budget),
-                            },
-                            {
-                                key: 'need',
-                                result: result.need,
-                                expected: target.need,
-                                label: classify(result.need, target.need),
-                            },
-                        ] as const,
+                    evaluations: {budget: field('budget'), need: field('need')},
                 },
             };
             yield* prepareReport({
@@ -363,7 +429,7 @@ it.effect(
                 },
             };
             const filters = {
-                keys: Option.some(['budget']),
+                evaluations: Option.some(['budget']),
                 labels: Option.some(['FP'] as const),
                 orTags: Option.some(['enterprise']),
                 andTags: Option.some(['enterprise', 'de']),
@@ -385,58 +451,93 @@ it.effect(
                 config: changed,
                 cached: true,
             });
+            const budget = (TP: number, FP: number) => [
+                {...counts(1, TP, FP), evaluation: 'budget'},
+            ];
             expect({
                 visible: report.count,
-                delta: PT.Test.diff({
-                    testRun: report,
-                    previousTestRun: Option.map(
-                        report.previousStats,
-                        stats => ({stats}),
-                    ),
-                }),
+                after: view(report.after),
+                before: Option.map(report.before, view),
                 cachedCount: cache.count,
-                cachedStats: cachedDiff.stats,
+                cachedAfter: view(cachedDiff.after),
                 cachedOutput: yield* cachedDiff.chunks.pipe(Stream.runCollect),
             }).toEqual({
                 visible: 1,
-                delta: {
-                    counts: {TP: -1, TN: 0, FP: 1, FN: 0},
-                    precision: -1,
-                    recall: -1,
-                },
+                after: budget(0, 1),
+                before: Option.some(budget(1, 0)),
                 cachedCount: 2,
-                cachedStats: report.stats,
+                cachedAfter: budget(0, 1),
                 cachedOutput: yield* report.chunks.pipe(Stream.runCollect),
             });
-            const budgetOnly = {
-                ...changed,
-                testSuite: {
-                    ...changed.testSuite,
-                    evaluate: (
-                        result: typeof expected,
-                        target: typeof expected,
-                    ) =>
-                        [
-                            changed.testSuite.evaluate(result, target)[0],
-                        ] as const,
-                },
-            };
-            yield* prepareReport({
+            const {need: _, ...budgetOnly} = changed.testSuite.evaluations;
+            const error = yield* prepareReport({
                 mode: 'diff',
-                config: budgetOnly,
+                config: {
+                    ...changed,
+                    testSuite: {...changed.testSuite, evaluations: budgetOnly},
+                },
                 cached: false,
+            }).pipe(Effect.flip);
+            expect(error).toMatchObject({
+                _tag: 'TestEvaluationNotFound',
+                evaluation: 'need',
+                store: 'snapshot',
             });
-            const replacement = yield* prepareReport({
-                mode: 'summarize',
-                config: budgetOnly,
-                cached: true,
-            });
-            expect(replacement.count).toBe(1);
         }).pipe(Effect.scoped, Effect.provide(services)),
 );
 
 it.effect(
-    'saved references include removals and do not run programs or change baselines',
+    'diff --labels shows only matching rows while aggregates include every result',
+    () =>
+        Effect.gen(function* () {
+            const base = {
+                ...config,
+                testSuite: {
+                    ...config.testSuite,
+                    testCases: [1, 2, 3].map(input => ({
+                        input,
+                        expected: input + 1,
+                    })),
+                },
+            };
+            yield* prepareReport({
+                mode: 'summarize',
+                config: base,
+                cached: false,
+            });
+            yield* _commit({config: base});
+            const report = yield* prepareReport({
+                mode: 'diff',
+                config: {
+                    ...base,
+                    testSuite: {
+                        ...base.testSuite,
+                        program: (input: number) =>
+                            Effect.succeed(input === 1 ? input : input + 1),
+                    },
+                },
+                cached: false,
+                labels: Option.some(['FP']),
+            });
+            const output = (yield* report.chunks.pipe(Stream.runCollect)).join(
+                '',
+            );
+            expect({
+                count: report.count,
+                changed: output.match(/\bchanged\b/g)?.length,
+                after: view(report.after),
+                before: Option.map(report.before, view),
+            }).toEqual({
+                count: 1,
+                changed: 1,
+                after: [counts(3, 2, 1)],
+                before: Option.some([counts(3, 3, 0)]),
+            });
+        }).pipe(Effect.scoped, Effect.provide(services)),
+);
+
+it.effect(
+    'saved references include removals, reject other suites, and do not run programs or change baselines',
     () =>
         Effect.gen(function* () {
             const repository = yield* PT.TestRepository.TestRepository;
@@ -446,6 +547,7 @@ it.effect(
                 testSuite: {
                     name: config.testSuite.name,
                     schemas: config.testSuite.schemas,
+                    evaluations: config.testSuite.evaluations,
                     testCases: config.testSuite.testCases,
                     variants: {
                         A: {
@@ -530,11 +632,6 @@ it.effect(
                     to: `run:${savedCurrent.id}`,
                     selected: savedCurrent,
                 },
-                {
-                    from: `run:${savedOld.id}`,
-                    to: `run:${savedExternal.id}`,
-                    selected: savedExternal,
-                },
             ]) {
                 const output: string[] = [];
                 const error = yield* effectNoDeps(base, [
@@ -570,6 +667,16 @@ it.effect(
                 );
                 expect(output.join('')).toContain('removed');
             }
+            const otherSuite = yield* effectNoDeps(base, [
+                'node',
+                'suite',
+                'diff',
+                '--from',
+                `run:${savedExternal.id}`,
+                '--to',
+                'B',
+            ]).pipe(Effect.flip);
+            expect(otherSuite._tag).toBe('InvalidCommandOptions');
             expect({
                 calls,
                 runs: yield* repository.listTestRuns({
@@ -600,6 +707,7 @@ it.effect.each([
     {args: ['--from', 'run:9007199254740992', '--to', 'B'], tag: 'ShowHelp'},
     {args: ['--from', 'A', '--to', 'B'], tag: 'TestBaselineNotFound'},
     {args: ['--from', 'run:999', '--to', 'B'], tag: 'TestRunNotFound'},
+    {args: ['--evaluations', 'missing'], tag: 'InvalidCommandOptions'},
 ])('rejects invalid diff selections before execution ($tag)', ({args, tag}) =>
     Effect.gen(function* () {
         let calls = 0;
@@ -641,18 +749,25 @@ it.effect.each([
             let label = before;
             const custom = {
                 ...config,
-                displayConfig: {
-                    colorize: false,
-                    labels: {
-                        'failure-timeout': {valence: 'negative'},
-                        'failure-unavailable': {valence: 'negative'},
-                    },
-                } satisfies Partial<PT.DisplayConfig.DisplayConfig>,
+                displayConfig: {colorize: false},
                 testSuite: {
                     ...config.testSuite,
                     testCases: [{input: 1, expected: 2}],
-                    evaluate: (result: number, expected: number) =>
-                        [{key: 'answer', result, expected, label}] as const,
+                    evaluations: {
+                        result: {
+                            ...evaluation(() => label),
+                            aggregates: [
+                                PT.Label.count({
+                                    label: 'failure-timeout',
+                                    valence: PT.Valence.NEGATIVE,
+                                }),
+                                PT.Label.count({
+                                    label: 'failure-unavailable',
+                                    valence: PT.Valence.NEGATIVE,
+                                }),
+                            ] as const,
+                        },
+                    },
                 },
             };
             yield* prepareReport({
@@ -691,20 +806,15 @@ it.effect(
                 ...config,
                 testSuite: {
                     ...config.testSuite,
-                    evaluate: (result: number, expected: number) =>
-                        [
-                            {
-                                key: 'answer',
-                                result,
-                                expected,
-                                label:
-                                    result === 3
-                                        ? 'removed-category'
-                                        : stage === 'before'
-                                          ? 'old-category'
-                                          : 'new-category',
-                            },
-                        ] as const,
+                    evaluations: {
+                        result: evaluation(output =>
+                            output === 3
+                                ? 'removed-category'
+                                : stage === 'before'
+                                  ? 'old-category'
+                                  : 'new-category',
+                        ),
+                    },
                 },
             };
             yield* prepareReport({
@@ -739,16 +849,17 @@ it.effect(
             expect(
                 reports.map(report => ({
                     count: report.count,
-                    after: report.stats.total,
+                    after: report.after[0].cases,
                     before: Option.map(
-                        report.previousStats,
-                        stats => stats.total,
+                        report.before,
+                        ([summary]) => summary.cases,
                     ),
                 })),
             ).toEqual([
-                {count: 0, after: 0, before: Option.some(0)},
-                {count: 1, after: 1, before: Option.some(1)},
-                {count: 1, after: 0, before: Option.some(1)},
+                // Aggregates ignore label filters.
+                {count: 0, after: 1, before: Option.some(2)},
+                {count: 1, after: 1, before: Option.some(2)},
+                {count: 1, after: 1, before: Option.some(2)},
             ]);
         }).pipe(Effect.scoped, Effect.provide(services)),
 );

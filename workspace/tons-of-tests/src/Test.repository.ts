@@ -9,40 +9,37 @@ import {
 } from 'effect';
 import {SqlClient} from 'effect/sql';
 
-import type {Stats} from './Classify.js';
 import {
     makeTestRepository,
     TestRepositoryStorage,
 } from './internal/Test.repository.sqlite.js';
 import type {RepositoryError} from './RepositoryError.js';
-import type {TestResult} from './Test.js';
+import type {TestResult, TestResultOf} from './Test.js';
 import type {TestRun} from './TestRun.js';
 
 export {TestRun} from './TestRun.js';
 
-type StatsCollector = {
-    add: (
-        results: ReadonlyArray<
-            Pick<TestResult, 'hashTestCase' | 'key' | 'label' | 'timeMillis'>
-        >,
-    ) => Effect.Effect<void, RepositoryError>;
-    stats: Effect.Effect<Stats, RepositoryError>;
-    /** In first-seen order; populated when `byKey` is requested. */
-    statsByKey: Effect.Effect<ReadonlyMap<string, Stats>, RepositoryError>;
-};
+type EvaluationSchemas = Readonly<
+    Record<
+        string,
+        {
+            readonly schemas: {
+                readonly result: Schema.Codec<unknown, unknown>;
+                readonly expected: Schema.Codec<unknown, unknown>;
+            };
+        }
+    >
+>;
 
-/**
- * Encode and decode stored input and evaluated values. Pass a suite's schemas
- * directly; its whole-case expectation is only needed by the runner.
- * Codecs must be deterministic, preserve equivalent values through JSON, and
- * require no Effect services.
- */
-export type TestResultSchemas<I = unknown, O = unknown, T = unknown> = {
-    testCase: {input: Schema.Codec<I, unknown>};
-    evaluation: {
-        result: Schema.Codec<O, unknown>;
-        expected: Schema.Codec<T, unknown>;
+/** Pass the suite itself. Codecs must be deterministic and require no Effect services. */
+export type TestResultSchemas<
+    I = unknown,
+    V extends EvaluationSchemas = EvaluationSchemas,
+> = {
+    readonly schemas: {
+        readonly testCase: {readonly input: Schema.Codec<I, unknown>};
     };
+    readonly evaluations: V;
 };
 
 /**
@@ -57,24 +54,27 @@ export type TestResultSchemas<I = unknown, O = unknown, T = unknown> = {
  */
 export type TestRepositoryShape = {
     /**
-     * Read the selected run in pages of 100 results. Cached reads keep the same rows
-     * until the stream closes. If the attempt was already replaced, fail instead of
+     * Read the selected run in pages of 100 results, ordered by case, then by
+     * the suite's declared evaluation order at the time each result was saved.
+     * Cached reads keep the same rows until the stream closes.
+     * Results of an evaluation the suite no longer defines fail with
+     * `TestEvaluationNotFound`. If the attempt was already replaced, fail instead of
      * reading its successor.
      */
-    getTestResultsStream: <I = unknown, O = unknown, T = unknown>(
+    getTestResultsStream: <
+        I = unknown,
+        V extends EvaluationSchemas = EvaluationSchemas,
+    >(
         testRun: TestRun,
-        schemas: TestResultSchemas<I, O, T>,
-        /** Match at most 50 case/key pairs per call. Results keep their stored order. */
-        matching?: ReadonlyArray<Pick<TestResult, 'hashTestCase' | 'key'>>,
-    ) => Stream.Stream<TestResult<I, O, T>, RepositoryError>;
-    /**
-     * Count each exact label and each case's duration once. Precision and recall
-     * use only TP/FP/FN. Release the temporary timing tables after the callback.
-     */
-    withStats: <A, E, R>(
-        use: (collector: StatsCollector) => Effect.Effect<A, E, R>,
-        options?: {byKey: boolean},
-    ) => Effect.Effect<A, E | RepositoryError, R>;
+        suite: TestResultSchemas<I, V>,
+        /**
+         * Match at most 50 pairs of case and evaluation per call. Results keep their
+         * stored order.
+         */
+        matching?: ReadonlyArray<
+            Pick<TestResult, 'hashTestCase' | 'evaluation'>
+        >,
+    ) => Stream.Stream<TestResultOf<I, V>, RepositoryError>;
     /**
      * Replace the latest cached attempt with a new `Running` attempt and call
      * `execute` once. The callback can be interrupted. Save `Complete` after callback
@@ -113,7 +113,7 @@ export type TestRepositoryShape = {
      * still exist and be `Complete` before a snapshot writer opens. Each suite and
      * variant may appear only once.
      *
-     * Copy stored values, order, tags, and timing without running programs or codecs.
+     * Copy stored values, scores, order, and tags without running programs or codecs.
      * A failed transaction leaves all snapshots and baselines unchanged. Recommitting
      * an attempt reuses its execution UUID's snapshot. Selecting a saved snapshot
      * restores its baseline. The cache stays reusable after commit.
@@ -145,16 +145,20 @@ export type TestRepositoryShape = {
         RepositoryError
     >;
     /** Only `Running` cached attempts accept writes. Complete and failed runs cannot change. */
-    insertTestResult: <I, O, T>(
-        input: TestResult<I, O, T>,
+    insertTestResult: <I>(
+        input: TestResult<I>,
         testRun: TestRun,
-        schemas: TestResultSchemas<I, O, T>,
+        suite: TestResultSchemas<I>,
     ) => Effect.Effect<void, RepositoryError>;
-    /** Check the stored attempt's state inside each batch transaction before writing. */
-    insertTestResults: <I, O, T>(
-        inputs: ReadonlyArray<TestResult<I, O, T>>,
+    /**
+     * Check the stored attempt's state inside each batch transaction before writing.
+     * Stores each result's position in the suite's declared evaluations, so reads
+     * keep that order.
+     */
+    insertTestResults: <I>(
+        inputs: ReadonlyArray<TestResult<I>>,
         testRun: TestRun,
-        schemas: TestResultSchemas<I, O, T>,
+        suite: TestResultSchemas<I>,
     ) => Effect.Effect<void, RepositoryError>;
 };
 

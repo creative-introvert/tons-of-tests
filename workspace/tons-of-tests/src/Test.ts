@@ -6,13 +6,15 @@ import {
     type Stream,
 } from 'effect';
 
-import type {Label, Stats} from './Classify.js';
+import type {Aggregate} from './Aggregate.js';
 import * as internal from './internal/Test.js';
-import type {TestRun, TestResultSchemas} from './Test.repository.js';
+import type {Label} from './Label.js';
+import type {Valence} from './Valence.js';
 
 /** Codecs must encode deterministically and preserve values through JSON. */
-export type TestSuiteSchemas<I, T, A, B> = TestResultSchemas<I, A, B> & {
+export type TestSuiteSchemas<I, T> = {
     testCase: {
+        input: Schema.Codec<I, unknown>;
         expected: Schema.Codec<T, unknown>;
     };
 };
@@ -21,26 +23,113 @@ export type TestCases<I, T, E = never, R = never> =
     | ReadonlyArray<TestCase<I, T>>
     | Stream.Stream<TestCase<I, T>, E, R>;
 
+/** What one evaluation returns for one case. Aggregates read this shape. */
 export type EvaluationResult<A, B> = {
-    /** Non-empty and unique within the case. Keep it stable across runs. */
-    readonly key: string;
     readonly result: A;
     readonly expected: B;
-    /** Built-in or custom name following `Classify.LabelSchema` rules. */
+    /** Built-in or custom name following `Label.LabelSchema` rules. */
     readonly label: Label;
+    /** Must be finite. Does not go through the evaluation's schemas. `undefined` means no score. */
+    readonly score?: number | undefined;
 };
 
 /**
- * Returns the results to track for one completed output. Keep this function pure.
- * Return at least one result, in display order. Each key must be non-empty and
- * unique within the case.
- * Program errors stay in the Effect error channel. To classify an error, catch
- * it in your program and return an output value for this callback to evaluate.
+ * Returns the result of one evaluation for one completed output.
+ * Program errors stay in the Effect error channel. To evaluate an error, catch
+ * it in your program and return an output value for this function to evaluate.
  */
-export type Evaluate<O, T, A = O, B = T> = (
+export type Evaluate<O, T, A, B, E = never, R = never> = (
     output: O,
     expected: T,
-) => Array.NonEmptyReadonlyArray<EvaluationResult<A, B>>;
+) => Effect.Effect<EvaluationResult<A, B>, E, R>;
+
+export type Evaluation<O, T, A, B, E = never, R = never> = {
+    /** Store, compare, and show `result` and `expected` with these. */
+    readonly schemas: {
+        readonly result: Schema.Codec<A, unknown>;
+        readonly expected: Schema.Codec<B, unknown>;
+    };
+    /** What a higher score means. Defaults to `Valence.NEUTRAL`. */
+    readonly valence?: Valence;
+    readonly evaluate: Evaluate<O, T, A, B, E, R>;
+    readonly aggregates: Array.NonEmptyReadonlyArray<Aggregate<A, B>>;
+};
+
+/** Any evaluations record. `E` and `R` bound the errors and services of every `evaluate`. */
+export type Evaluations<O = any, T = any, E = any, R = any> = Readonly<
+    Record<string, Evaluation<O, T, any, any, E, R>>
+>;
+
+/**
+ * Bound for `V`. `never` accepts every `evaluate`. With `Evaluations<O, T>` here, an unannotated
+ * `program` would leave `output` as `unknown`.
+ */
+export type EvaluationsBound = Evaluations<never, never>;
+
+/** The `result` type of one evaluation. */
+export type ResultOf<V> = V extends {
+    readonly schemas: {readonly result: {readonly Type: infer A}};
+}
+    ? A
+    : never;
+
+/** The `expected` type of one evaluation. */
+export type ExpectedOf<V> = V extends {
+    readonly schemas: {readonly expected: {readonly Type: infer B}};
+}
+    ? B
+    : never;
+
+/** The effect that one evaluation's `evaluate` returns. */
+export type EvaluateEffect<V> = V extends {
+    readonly evaluate: (...args: never[]) => infer F;
+}
+    ? F
+    : never;
+
+/** Each evaluation checked against its own schemas, with its own errors and services. */
+type EvaluationsOf<O, T, V> = {
+    readonly [K in keyof V]: Evaluation<
+        O,
+        T,
+        ResultOf<V[K]>,
+        ExpectedOf<V[K]>,
+        Effect.Error<EvaluateEffect<V[K]>>,
+        Effect.Services<EvaluateEffect<V[K]>>
+    >;
+};
+
+/**
+ * Naked `V` is where TypeScript infers `V`. `EvaluationsOf` checks results and aggregates and types
+ * `evaluate`'s parameters. `Evaluations<O, T>` lets an annotated `evaluate` fix `O` when there is no
+ * program (`variants: {}`). Don't wrap any part in `NoInfer`: `O` would become `unknown`.
+ */
+export type CheckEvaluations<O, T, V> = V &
+    EvaluationsOf<O, T, V> &
+    Evaluations<O, T>;
+
+/**
+ * One `TestResult` type per evaluation, narrowed by `evaluation`. Numeric keys
+ * become strings, as in `Object.keys`.
+ */
+export type TestResultOf<I, V> = {
+    [K in keyof V & (string | number)]: TestResult<
+        I,
+        ResultOf<V[K]>,
+        ExpectedOf<V[K]>,
+        `${K}`
+    >;
+}[keyof V & (string | number)];
+
+/** Errors from every `evaluate`. */
+export type EvaluationsError<V> = {
+    [K in keyof V]: Effect.Error<EvaluateEffect<V[K]>>;
+}[keyof V];
+
+/** Services used by any `evaluate`. */
+export type EvaluationsServices<V> = {
+    [K in keyof V]: Effect.Services<EvaluateEffect<V[K]>>;
+}[keyof V];
 
 export type TestSuitePrograms<I, O, E, R> =
     | {program: Program<I, O, E, R>; variants?: never}
@@ -71,11 +160,11 @@ export type TestSuiteServices<S> =
     | Stream.Services<S extends {testCases: infer C} ? C : never>;
 
 /**
- * Keep source effect types. Skip `evaluate` during inference so the suite supplies
- * its callback parameter types.
+ * Keep source effect types. Skip `evaluations` during inference so the suite supplies
+ * the parameter types of each `evaluate`.
  */
 export type InferTestSuite<S> = {
-    [K in keyof S]: K extends 'evaluate' ? unknown : S[K];
+    [K in keyof S]: K extends 'evaluations' ? unknown : S[K];
 };
 
 export type SelectedProgram<S> = Program<
@@ -100,7 +189,7 @@ export class TestVariantNotFound extends Schema.TaggedError<
 
 /**
  * Defines either one `program` or named `variants` that share cases, schemas,
- * and evaluation. A single program has the permanent variant ID `default`.
+ * and evaluations. A single program has the permanent variant ID `default`.
  * `Test.all` needs an explicit selection for named variants, even when there is
  * only one. CLI reporting commands select all configured variants by default.
  * Variant IDs must be non-empty, contain no commas, and not start with `run:`.
@@ -109,11 +198,14 @@ export class TestVariantNotFound extends Schema.TaggedError<
  * CLI commands that execute tests require at least one configured variant.
  *
  * Runs the selected program once per distinct input/expected-value hash, then
- * evaluates its output. Later duplicates are warned about and skipped; the first
- * case's tags are kept. `O` and `T` describe the whole output and expected value;
- * `A` and `B` describe the evaluated values.
- * Without `evaluate`, reuse the same schema for evaluation.result and
- * evaluation.expected. Schema equality produces one result with key `result`.
+ * runs each evaluation on its output. Later duplicates are warned about and
+ * skipped; the first case's tags are kept. `O` and `T` describe the whole output
+ * and expected value.
+ *
+ * `evaluations` is a non-empty record. Its names are yours, but must be
+ * non-empty and contain no commas. Each evaluation
+ * returns one result per case. Adding an evaluation keeps older runs readable;
+ * removing or renaming one makes older runs that have it unreadable.
  */
 export type TestSuite<
     I = unknown,
@@ -121,22 +213,13 @@ export type TestSuite<
     T = unknown,
     E = never,
     R = never,
-    A = O,
-    B = T,
+    V extends EvaluationsBound = Evaluations<O, T, never, never>,
 > = {
     name: string;
-} & (
-    | ({
-          schemas: TestSuiteSchemas<I, T, A, B>;
-          testCases: TestCases<I, T, E, R>;
-          evaluate: Evaluate<O, T, A, B>;
-      } & TestSuitePrograms<I, O, E, R>)
-    | ({
-          schemas: TestSuiteSchemas<I, T & NoInfer<B>, A, B>;
-          testCases: TestCases<I, T & NoInfer<B>, E, R>;
-          evaluate?: undefined;
-      } & TestSuitePrograms<I, O & NoInfer<A>, E, R>)
-);
+    schemas: TestSuiteSchemas<I, T>;
+    testCases: TestCases<I, T, E, R>;
+    evaluations: V;
+} & TestSuitePrograms<I, O, E, R>;
 
 export type TestCase<I, T> = {
     input: I;
@@ -148,92 +231,94 @@ export type Program<I, O, E = never, R = never> = (
     input: I,
 ) => Effect.Effect<O, E, R>;
 
-export type TestResult<I = unknown, O = unknown, T = unknown> = {
+export type TestResult<
+    I = unknown,
+    A = unknown,
+    B = unknown,
+    N extends string = string,
+> = {
     id: string;
-    /** Hash of the original input and expected value, shared by all case results. */
+    /** Hash of the original input and expected value, shared by all results of the case. */
     hashTestCase: string;
-    key: string;
+    /** Name of the evaluation that produced this result. */
+    evaluation: N;
     /** Zero-based position of the case in the suite. */
     ordering: number;
-    /** Zero-based position of the result in the case's evaluation array. */
-    resultOrdering: number;
     label: Label;
+    score?: number;
     input: I;
-    result: O;
-    expected: T;
+    result: A;
+    expected: B;
     tags: readonly string[];
-    /** Program duration for the case, shared by all its results. */
-    timeMillis: number;
 };
 
-export type TestRunResults<I = unknown, O = unknown, T = unknown> = TestRun & {
-    /** Indexed by `resultKey`, which combines the case hash and evaluation key. */
-    testResultsByKey: Record<string, TestResult<I, O, T>>;
-    /** Keys into `testResultsByKey`, in display order. */
-    testResultKeys: string[];
-    /** Distinct case hashes, in display order. */
-    testCaseHashes: string[];
-    stats: Stats;
-    /** Statistics for each visible evaluation key, in first-seen order. */
-    statsByKey: ReadonlyMap<string, Stats>;
-};
-
-export type Diff = {
-    /** Counts after minus counts before. An absent label counts as zero. */
-    counts: Readonly<Record<Label, number>>;
-    precision: number;
-    recall: number;
-};
-
-export type TestResultPredicate<I, O, T> = (args: {
-    testResult: TestResult<I, O, T>;
-    previousTestResult: Option.Option<TestResult<I, O, T>>;
-}) => boolean;
-
-export type TestResultComparison<I, A, B> =
+export type TestResultComparison<R extends TestResult = TestResult> =
     | {
           _tag: 'Matched';
-          from: TestResult<I, A, B>;
-          to: TestResult<I, A, B>;
+          from: R;
+          to: R;
           changed: boolean;
       }
-    | {_tag: 'OnlyFrom'; from: TestResult<I, A, B>}
-    | {_tag: 'OnlyTo'; to: TestResult<I, A, B>};
+    | {_tag: 'OnlyFrom'; from: R}
+    | {_tag: 'OnlyTo'; to: R};
+
+/** The summary of one evaluation in one run. */
+export type EvaluationSummary = {
+    readonly evaluation: string;
+    /** Results of this evaluation that passed the filter, one per case. */
+    readonly cases: number;
+    /** In declared order. */
+    readonly aggregates: ReadonlyArray<{
+        readonly name: string;
+        /** The aggregate's valence, else its evaluation's, else `NEUTRAL`. */
+        readonly valence: Valence;
+        readonly format: (value: number) => string;
+        /** `None` when the aggregate had nothing to report. */
+        readonly value: Option.Option<number>;
+    }>;
+};
 
 /** Selects a program without running it or requiring its services. */
 export const selectVariant = internal.selectVariant;
 
 /**
- * Runs only the selected program. Named variants require an explicit selection;
- * a single program uses `default`. Its error and service types include every
- * configured program and the case stream, even when the variant ID is a literal.
+ * Runs only the selected program, once per case. Then runs each `evaluate` once,
+ * one after another, in declared order, and emits that case's results in the same
+ * order. Named variants require an explicit selection; a single program uses
+ * `default`. Its error and service types include every configured program, every
+ * `evaluate`, and the case stream, even when the variant ID is a literal.
+ * Dies before reading any case when the suite's evaluations are invalid.
  */
 export const all = internal.all;
 /**
  * Compares complete cached runs or committed snapshots without evaluating again.
- * The shared codecs must decode both runs and require no Effect services.
- * Callers decide whether comparing different suites or program versions is meaningful.
+ * The suite's codecs must decode both runs and require no Effect services.
  *
- * Results match by case hash and evaluation key. A match changes when its label
- * or evaluated values change. Rows follow `to` order, followed by rows found only
- * in `from`, in `from` order. Empty complete runs are valid comparison endpoints.
- * Resolve missing baselines before calling. Both runs must still exist in their
- * stores; a cached attempt replaced by another execution cannot be read.
- * Incompatible codecs fail with `TestValueError`, which names the stored suite.
+ * Results match by case hash and evaluation. A match changes when its label,
+ * score, result, or expected value changes. Rows follow `to` order, followed by
+ * rows found only in `from`, in `from` order. Empty complete runs are valid
+ * comparison endpoints. Resolve missing baselines before calling. Both runs must
+ * still exist in their stores; a cached attempt replaced by another execution
+ * cannot be read. Incompatible codecs fail with `TestValueError`. Results of an
+ * evaluation the suite no longer defines fail with `TestEvaluationNotFound`.
+ *
+ * With `includeOnlyFrom: false`, skips rows found only in `from` without reading
+ * them. Results in `from` of a removed evaluation then cause no failure.
  */
 export const compareRuns = internal.compareRuns;
 /**
- * Summarizes all matching results in a complete cached run or snapshot, including
- * unchanged results. Each case contributes its timing once. Empty complete runs
- * have zero counts and no timing values.
- * The shared codecs must still read that run. The caller decides whether the
- * stored values still have the same meaning. Resolve a missing baseline before
+ * Computes each evaluation's aggregates over all matching results in a complete
+ * cached run or snapshot, including unchanged results. Returns one summary per
+ * evaluation of the suite, in declared order. An evaluation without results gets
+ * `cases: 0`, and its aggregates finish from their initial state.
+ * The suite's codecs must still read that run. Resolve a missing baseline before
  * calling; it differs from an empty run.
  */
 export const summarizeRun = internal.summarizeRun;
-export const diff = internal.diff;
-/** Builds the lookup key for one evaluation within its original test case. */
-export const resultKey = internal.resultKey;
-export const runCollectRecord = internal.runCollectRecord;
-/** Keeps matching results and recalculates counts and case timing statistics. */
-export const filterResults = internal.filterResults;
+/**
+ * Builds evaluation summaries while a run streams past. Calls `start` once per
+ * aggregate per evaluation, so evaluations that share an `Aggregate` value keep
+ * separate state. `add` accepts only results typed for one of the suite's
+ * evaluations. Dies when the suite's evaluations are invalid.
+ */
+export const makeRunAggregation = internal.makeRunAggregation;

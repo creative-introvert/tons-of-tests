@@ -1,184 +1,69 @@
 import colors from 'ansi-colors';
-import {
-    Array as A,
-    Effect,
-    FileSystem,
-    Option,
-    Record,
-    Schema,
-    Stream,
-} from 'effect';
+import {Effect, FileSystem, Option, Schema, Stream} from 'effect';
 
 import type {DisplayConfig} from '../DisplayConfig.js';
 import type {
-    SummarizeColumn,
-    SummarizeColumnNames,
-    SummarizeContext,
-} from '../Show.js';
-import type {TestResultComparison, TestRunResults} from '../Test.js';
+    EvaluationsBound,
+    TestResult,
+    TestResultComparison,
+} from '../Test.js';
 import type {TestResultSchemas, TestRun} from '../Test.repository.js';
-import {makeResultCodec} from './Test.serialization.js';
-import {showBorder, showHeader, showRow, showTitle} from './common.js';
+import {NEUTRAL, type Valence} from '../Valence.js';
+import {defaultValence} from './Classify.js';
+import {
+    colorChange,
+    formatNumber,
+    showBorder,
+    showHeader,
+    showRow,
+    showTitle,
+} from './common.js';
 import {makeDefault, showLabel} from './DisplayConfig.js';
 import {formatDiff} from './format-diff.js';
 import {diff} from './lib/jsondiffpatch/index.js';
+import {makeResultCodec} from './Test.serialization.js';
 
-type ColumnContext = Omit<
-    SummarizeContext<Schema.Json, Schema.Json, Schema.Json>,
-    'resultKeys'
-> & {
-    resultCount: number;
-    displayConfig: DisplayConfig;
+type Suite<I> = TestResultSchemas<I, EvaluationsBound> & {
+    readonly name: string;
 };
-const columns: Array<
-    Omit<SummarizeColumn, 'make'> & {make: (context: ColumnContext) => string[]}
-> = [
-    {
-        name: 'index',
-        label: '#/∑',
-        make: ({i, resultCount}: ColumnContext) => [
-            colors.dim(`${i + 1}/${resultCount}`),
-        ],
-    },
-    {
-        name: 'hash',
-        label: 'hash',
-        make: ({testResult, previousTestResult}: ColumnContext) => {
-            // TODO: Highlight more:
-            // 1. red when test "changed bad"
-            // 2. green when test "changed good"
-            // 3. blue when test is new?
-            const color = Option.isNone(previousTestResult)
-                ? colors.green
-                : colors.white;
-            const hash = testResult.hashTestCase.slice(0, 8);
-            return [color(hash)];
-        },
-    },
-    {
-        name: 'key',
-        label: 'key',
-        make: ({testResult}: ColumnContext) => [testResult.key],
-    },
-    {
-        name: 'timeMillis',
-        label: 'ms',
-        make: ({testResult}: ColumnContext) => [
-            `${testResult.timeMillis.toFixed(2)}${colors.dim('ms')}`,
-        ],
-    },
-    {
-        name: 'tags',
-        label: 'tags',
-        make: ({testResult}: ColumnContext) => [...testResult.tags],
-    },
-    {
-        name: 'input',
-        label: 'input',
-        make: ({testResult}: ColumnContext) =>
-            JSON.stringify(testResult.input, null, 2).split('\n'),
-    },
-    {
-        name: 'expected',
-        label: 'expected',
-        make: ({testResult}: ColumnContext) =>
-            JSON.stringify(testResult.expected, null, 2).split('\n'),
-    },
-    {
-        name: 'label',
-        label: 'label',
-        make: ({
-            testResult,
-            previousTestResult,
-            displayConfig,
-        }: ColumnContext) => [
-            showLabel(
-                displayConfig,
-                testResult.label,
-                Option.isNone(previousTestResult),
-            ),
-        ],
-    },
-    {
-        name: 'result',
-        label: 'result',
-        make: ({testResult}: ColumnContext) =>
-            JSON.stringify(testResult.result, null, 2).split('\n'),
-    },
-    {
-        name: 'result_diff',
-        label: 'diff result',
-        make: ({testResult}: ColumnContext) =>
-            formatDiff(diff(testResult.expected, testResult.result))?.split(
-                '\n',
-            ) || [],
-    },
-    {
-        name: 'prev_label',
-        label: 'label₋₁',
-        make: ({previousTestResult, displayConfig}: ColumnContext) => {
-            const label = Option.match(previousTestResult, {
-                onNone: () => '',
-                onSome: result => showLabel(displayConfig, result.label),
-            });
 
-            return [label];
-        },
-    },
-    {
-        name: 'prev_result',
-        label: 'result₋₁',
-        make: ({previousTestResult}: ColumnContext) =>
-            previousTestResult.pipe(
-                Option.map(_ => JSON.stringify(_.result, null, 2)?.split('\n')),
-                Option.getOrElse<string[]>(() => []),
-            ),
-    },
-    {
-        name: 'prev_result_diff',
-        label: 'diff result₋₁',
-        make: ({testResult, previousTestResult}: ColumnContext) =>
-            previousTestResult.pipe(
-                Option.map(
-                    _ =>
-                        formatDiff(diff(testResult.expected, _.result))?.split(
-                            '\n',
-                        ) || [],
+/**
+ * Looks up valences by evaluation. A label takes its valence from its
+ * evaluation's `Label.count` or `Label.share` aggregate, else from the defaults.
+ */
+const makeValences = (evaluations: EvaluationsBound) => {
+    const byEvaluation = new Map(
+        Object.entries(evaluations).map(([name, evaluation]) => [
+            name,
+            {
+                score: evaluation.valence ?? NEUTRAL,
+                labels: new Map(
+                    evaluation.aggregates.flatMap(({label, valence}) =>
+                        label === undefined || valence === undefined
+                            ? []
+                            : [[label, valence] as const],
+                    ),
                 ),
-                Option.getOrElse<string[]>(() => []),
-            ),
-    },
-];
-
-const defaultColumns: A.NonEmptyArray<SummarizeColumnNames> = [
-    'index',
-    'hash',
-    'key',
-    'timeMillis',
-    'tags',
-    'input',
-    'expected',
-    'label',
-    'result_diff',
-    'prev_label',
-    'prev_result_diff',
-];
-
-const makeRow = (selected: typeof columns, context: ColumnContext) => {
-    const row: [string, string[]][] = selected.map(({label, make}) => [
-        label,
-        make(context),
-    ]);
-    const height = row.reduce(
-        (height, [, values]) => Math.max(height, values.length),
-        1,
+            },
+        ]),
     );
-    for (const [, values] of row) {
-        if (values.length < height)
-            values.push(...A.makeBy(height - values.length, () => ''));
-    }
-    return row;
+    return {
+        label: (evaluation: string, label: string): Valence =>
+            byEvaluation.get(evaluation)?.labels.get(label) ??
+            defaultValence(label),
+        score: (evaluation: string): Valence =>
+            byEvaluation.get(evaluation)?.score ?? NEUTRAL,
+    };
 };
+
+const showJson = (value: unknown): string[] =>
+    JSON.stringify(value, null, 2).split('\n');
+
+const showScore = (result: {readonly score?: number}): string =>
+    result.score === undefined ? '' : String(result.score);
+
+const showDiff = (expected: unknown, result: unknown): string[] =>
+    formatDiff(diff(expected, result))?.split('\n') ?? [];
 
 const measureRow = (
     widths: number[],
@@ -190,77 +75,6 @@ const measureRow = (
         return width;
     });
 
-/** Format schema-encoded values; conversion failures stay in the error channel. */
-export const showSummary = Effect.fnUntraced(function* <I, O, T>({
-    testRun,
-    schemas,
-    displayConfig,
-    previousTestRun = Option.none(),
-    selectColumns = defaultColumns,
-}: {
-    testRun: TestRunResults<I, O, T>;
-    schemas: TestResultSchemas<I, O, T>;
-    previousTestRun?: Option.Option<TestRunResults<I, O, T>>;
-    displayConfig?: Partial<DisplayConfig> | undefined;
-    selectColumns?: A.NonEmptyArray<SummarizeColumnNames>;
-}) {
-    const codec = makeResultCodec(schemas, testRun.name);
-    const cfg = {...makeDefault(), ...displayConfig};
-
-    const resultKeys = testRun.testResultKeys;
-
-    const _columns = columns
-        .filter(c => selectColumns.includes(c.name))
-        .filter(
-            c => !c.name.startsWith('prev_') || Option.isSome(previousTestRun),
-        );
-    let columnWidths = _columns.map(m => m.label.length);
-
-    const rows = [];
-
-    for (let i = 0; i < resultKeys.length; i++) {
-        const key = resultKeys[i];
-        const testResult = yield* codec.encode(testRun.testResultsByKey[key]);
-        const previous = previousTestRun.pipe(
-            Option.flatMap(_ => Record.get(_.testResultsByKey, key)),
-        );
-        const previousTestResult = Option.isSome(previous)
-            ? Option.some(yield* codec.encode(previous.value))
-            : Option.none();
-
-        const row = makeRow(_columns, {
-            i,
-            resultCount: resultKeys.length,
-            displayConfig: cfg,
-            testResult,
-            previousTestResult,
-        });
-        columnWidths = measureRow(columnWidths, row);
-        rows.push(row);
-    }
-
-    const header = showHeader(cfg, columnWidths, _columns);
-
-    let s = '';
-    s += showTitle(cfg, columnWidths, colors.bold('SUMMARY'));
-    s += header;
-    s += showBorder(cfg, columnWidths, 'middle');
-
-    for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        // We can hard-code row[0], as all rows have the same height (aka sub-rows).
-        // As a row is a tuple of [key, row,values], we can access the height by row[0][1].length
-        const height = row[0][1].length;
-        s += showRow(cfg, row, columnWidths, height);
-        s += showBorder(cfg, columnWidths, 'middle');
-    }
-
-    s += header;
-    s += showBorder(cfg, columnWidths, 'bottom');
-
-    return s;
-});
-
 const decodeRow = Schema.decodeUnknownEffect(
     Schema.fromJsonString(
         Schema.Array(
@@ -271,97 +85,140 @@ const decodeRow = Schema.decodeUnknownEffect(
 
 /**
  * Format rows once into a temporary file, then read them back with final column widths.
+ * Reads every row before it returns; callers may fold rows as they pass.
  * Use inside Effect.scoped; the returned chunks remain readable until that scope closes.
  * Each chunk ends in a newline. Conversion failures fail report preparation.
+ * A result without `previousTestResult` is new, and its label shows in the new-result colors.
  */
-export const prepareSummary = Effect.fnUntraced(function* <I, O, T, E, R>(
+export const prepareSummary = Effect.fnUntraced(function* <I, E, R>(
     results: Stream.Stream<
-        Pick<SummarizeContext<I, O, T>, 'testResult' | 'previousTestResult'>,
+        {
+            readonly testResult: TestResult<I>;
+            readonly previousTestResult: Option.Option<TestResult<I>>;
+        },
         E,
         R
     >,
     {
-        schemas,
         suite,
         displayConfig,
         hasPrevious = false,
-        selectColumns = defaultColumns,
     }: {
-        schemas: TestResultSchemas<I, O, T>;
-        suite: string;
+        suite: Suite<I>;
         displayConfig?: Partial<DisplayConfig> | undefined;
         hasPrevious?: boolean;
-        selectColumns?: A.NonEmptyArray<SummarizeColumnNames>;
     },
 ) {
-    const codec = makeResultCodec(schemas, suite);
+    const codec = makeResultCodec(suite, suite.name);
+    const valences = makeValences(suite.evaluations);
     const cfg = {...makeDefault(), ...displayConfig};
-    const selected = columns
-        .filter(column => selectColumns.includes(column.name))
-        .filter(column => !column.name.startsWith('prev_') || hasPrevious);
+    const labels = [
+        '#/∑',
+        'hash',
+        'evaluation',
+        'tags',
+        'input',
+        'expected',
+        'label',
+        'score',
+        'diff result',
+        ...(hasPrevious ? ['label₋₁', 'score₋₁', 'diff result₋₁'] : []),
+    ];
     const rows = results.pipe(
-        Stream.zipWithIndex,
         Stream.mapEffect(
-            Effect.fnUntraced(function* ([context, i]) {
-                const testResult = yield* codec.encode(context.testResult);
-                const previousTestResult = Option.isSome(
-                    context.previousTestResult,
-                )
-                    ? Option.some(
-                          yield* codec.encode(context.previousTestResult.value),
-                      )
-                    : Option.none();
-                return makeRow(selected, {
-                    testResult,
-                    previousTestResult,
-                    i,
-                    resultCount: 0,
-                    displayConfig: cfg,
-                });
+            Effect.fnUntraced(function* (context) {
+                const current = yield* codec.encode(context.testResult);
+                const previous = Option.isSome(context.previousTestResult)
+                    ? yield* codec.encode(context.previousTestResult.value)
+                    : undefined;
+                const showResultLabel = (
+                    result: typeof current,
+                    isNew: boolean,
+                ) =>
+                    showLabel(
+                        cfg,
+                        result.label,
+                        valences.label(result.evaluation, result.label),
+                        isNew,
+                    );
+                const fields: string[][] = [
+                    [''],
+                    [
+                        (previous === undefined ? colors.green : colors.white)(
+                            current.hashTestCase.slice(0, 8),
+                        ),
+                    ],
+                    [current.evaluation],
+                    [...current.tags],
+                    showJson(current.input),
+                    showJson(current.expected),
+                    [showResultLabel(current, previous === undefined)],
+                    [showScore(current)],
+                    showDiff(current.expected, current.result),
+                ];
+                if (hasPrevious) {
+                    fields.push(
+                        previous === undefined
+                            ? ['']
+                            : [showResultLabel(previous, false)],
+                        previous === undefined ? [''] : [showScore(previous)],
+                        previous === undefined
+                            ? []
+                            : showDiff(current.expected, previous.result),
+                    );
+                }
+                return fields.map((values, index): [string, string[]] => [
+                    labels[index],
+                    values,
+                ]);
             }),
         ),
     );
     return yield* prepareTable(rows, {
-        columns: selected,
+        columns: labels.map(label => ({label})),
         title: 'SUMMARY',
-        indexColumn: selected.findIndex(column => column.name === 'index'),
+        indexColumn: 0,
         displayConfig,
     });
 });
 
 /**
  * Show added and removed results with `-` where the other side is missing.
- * Each side uses its own suite name when reporting a codec failure.
+ * `Δ score` is `to - from`, colored by the evaluation's valence. It stays empty
+ * when either side is missing or has no score. Added rows show the `to` label
+ * in the new-result colors.
+ * Reads every row before it returns; callers may fold rows as they pass.
  * Prepare and consume the chunks inside `Effect.scoped` so temporary files stay available.
  */
-export const prepareComparison = Effect.fnUntraced(function* <I, A, B, E, R>(
-    comparisons: Stream.Stream<TestResultComparison<I, A, B>, E, R>,
+export const prepareComparison = Effect.fnUntraced(function* <I, E, R>(
+    comparisons: Stream.Stream<TestResultComparison<TestResult<I>>, E, R>,
     {
         from,
         to,
-        schemas,
+        suite,
         displayConfig,
     }: {
         from: Option.Option<TestRun>;
         to: TestRun;
-        schemas: TestResultSchemas<I, A, B>;
+        suite: Suite<I>;
         displayConfig?: Partial<DisplayConfig> | undefined;
     },
 ) {
     const cfg = {...makeDefault(), ...displayConfig};
-    const fromCodec = Option.map(from, run =>
-        makeResultCodec(schemas, run.name),
-    );
-    const toCodec = makeResultCodec(schemas, to.name);
+    const codec = makeResultCodec(suite, suite.name);
+    const valences = makeValences(suite.evaluations);
     const labels = [
         '#/∑',
         'change',
-        'key',
+        'evaluation',
         'input',
         'from label',
+        'from score',
         'from expected',
         'from result',
         'to label',
+        'to score',
+        'Δ score',
         'to expected',
         'to result',
     ];
@@ -371,17 +228,47 @@ export const prepareComparison = Effect.fnUntraced(function* <I, A, B, E, R>(
                 const before =
                     comparison._tag === 'OnlyTo'
                         ? undefined
-                        : yield* Option.getOrThrow(fromCodec).encode(
-                              comparison.from,
-                          );
+                        : yield* codec.encode(comparison.from);
                 const after =
                     comparison._tag === 'OnlyFrom'
                         ? undefined
-                        : yield* toCodec.encode(comparison.to);
-                const result =
+                        : yield* codec.encode(comparison.to);
+                const evaluation =
                     comparison._tag === 'OnlyFrom'
-                        ? comparison.from
-                        : comparison.to;
+                        ? comparison.from.evaluation
+                        : comparison.to.evaluation;
+                const showSide = (
+                    side: typeof before,
+                    isNew: boolean,
+                ): [string, string, string, string] =>
+                    side === undefined
+                        ? ['-', '-', '-', '-']
+                        : [
+                              showLabel(
+                                  cfg,
+                                  side.label,
+                                  valences.label(evaluation, side.label),
+                                  isNew,
+                              ),
+                              showScore(side),
+                              JSON.stringify(side.expected, null, 2),
+                              JSON.stringify(side.result, null, 2),
+                          ];
+                const [fromLabel, fromScore, fromExpected, fromResult] =
+                    showSide(before, false);
+                const [toLabel, toScore, toExpected, toResult] = showSide(
+                    after,
+                    comparison._tag === 'OnlyTo',
+                );
+                const delta =
+                    before?.score === undefined || after?.score === undefined
+                        ? ''
+                        : colorChange(
+                              cfg,
+                              after.score - before.score,
+                              valences.score(evaluation),
+                              formatNumber(after.score - before.score),
+                          );
                 const fields = [
                     '',
                     comparison._tag === 'OnlyFrom'
@@ -391,26 +278,17 @@ export const prepareComparison = Effect.fnUntraced(function* <I, A, B, E, R>(
                           : comparison.changed
                             ? 'changed'
                             : 'unchanged',
-                    result.key,
-                    JSON.stringify(
-                        after === undefined ? before?.input : after.input,
-                        null,
-                        2,
-                    ),
-                    before === undefined ? '-' : showLabel(cfg, before.label),
-                    before === undefined
-                        ? '-'
-                        : JSON.stringify(before.expected, null, 2),
-                    before === undefined
-                        ? '-'
-                        : JSON.stringify(before.result, null, 2),
-                    after === undefined ? '-' : showLabel(cfg, after.label),
-                    after === undefined
-                        ? '-'
-                        : JSON.stringify(after.expected, null, 2),
-                    after === undefined
-                        ? '-'
-                        : JSON.stringify(after.result, null, 2),
+                    evaluation,
+                    JSON.stringify((after ?? before)?.input, null, 2),
+                    fromLabel,
+                    fromScore,
+                    fromExpected,
+                    fromResult,
+                    toLabel,
+                    toScore,
+                    delta,
+                    toExpected,
+                    toResult,
                 ];
                 return fields.map((value, index): [string, string[]] => [
                     labels[index],

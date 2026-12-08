@@ -1,9 +1,13 @@
+import {Classify} from '@creative-introvert/tons-of-tests';
 import * as CLI from '@creative-introvert/tons-of-tests-cli';
 import {Effect, Schema} from 'effect';
 
 import {createMapToDomain} from '../lib/math.js';
 import {createTestCases} from './create-obesity-tests.js';
 
+const classify = Classify.makeClassify<number, number>({
+    isEqual: (a, b) => a === b,
+});
 const mapCAECToObesity = createMapToDomain({min: 0, max: 3}, {min: 0, max: 6});
 
 const predictObesity = ({eatBetweenMeals}: {eatBetweenMeals: number}) =>
@@ -21,7 +25,18 @@ CLI.run(
                     }),
                     expected: Schema.Finite,
                 },
-                evaluation: {result: Schema.Finite, expected: Schema.Finite},
+            },
+            evaluations: {
+                obesityLevel: {
+                    schemas: {result: Schema.Finite, expected: Schema.Finite},
+                    evaluate: (output, expected) =>
+                        Effect.succeed({
+                            result: output,
+                            expected,
+                            label: classify(output, expected),
+                        }),
+                    aggregates: [Classify.precision(), Classify.recall()],
+                },
             },
             name: 'with-cli-complex',
             testCases: await createTestCases(),

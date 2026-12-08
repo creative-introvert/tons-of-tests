@@ -59,9 +59,9 @@ import {Effect, Schema} from 'effect';
  * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts stats --runs run:23,A,run:17
  * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts runs --variant A --limit 50 --before 17
  *
- * diff --from/--to and stats --runs require saved snapshots. Missing references fail
- * without running programs. These options cannot be combined with --variant or
- * --cached. commit --run restores the snapshot as its variant's baseline, requires
+ * diff --from/--to and stats --runs require saved snapshots of this suite. Missing
+ * references and runs of other suites fail without running programs. These options
+ * cannot be combined with --variant or --cached. commit --run restores the snapshot as its variant's baseline, requires
  * a snapshot from this suite, and cannot be combined with --variant.
  *
  * A single program uses the permanent variant ID `default`. Keep named IDs stable:
@@ -69,18 +69,24 @@ import {Effect, Schema} from 'effect';
  * include only configured variants. Saved references and runs can read snapshots
  * for removed variants. Saved history is not pruned automatically.
  *
- * All selected runs use this suite's shared codecs, which require no Effect services.
+ * All selected runs use this suite's codecs, which require no Effect services.
  * You decide whether stored values still mean the same thing. Program settings and
- * versions are not recorded.
+ * versions are not recorded. Reports compute aggregates when they show a run, so
+ * changing a suite's aggregates also applies to older runs. Adding an evaluation
+ * keeps older runs readable; removing or renaming one makes runs that have it
+ * unreadable.
  *
  * Ordinary diff shows results as added when no baseline exists. An empty complete
- * baseline is still a baseline and has zero counts. Diff statistics count visible
- * changed, added, and removed rows. Stats counts all filtered results, including
- * unchanged ones. Filters use each run's stored values and tags. In a diff,
- * filters use the `to` side when present and the `from` side for removed rows.
+ * baseline is still a baseline. Diff shows changed, added, and removed rows. Its
+ * aggregates cover all filtered results, including unchanged ones. Stats also
+ * aggregates all filtered results. --evaluations, --tags, and --all-tags filter
+ * rows and aggregates. --labels filters only rows; aggregates ignore it, and stats
+ * has no --labels option. Filters use each run's stored values and tags. In a
+ * diff, row filters use the `to` side when present and the `from` side for removed
+ * rows.
  *
- * If programs or the case stream need services, use CLI.effect and provide
- * those services before running the returned Effect.
+ * If programs, evaluations, or the case stream need services, use CLI.effect and
+ * provide those services before running the returned Effect.
  */
 const classify = Classify.makeClassify<number, number>({
     isEqual: (a, b) => a === b,
@@ -92,7 +98,6 @@ CLI.run({
         name: 'local-variants',
         schemas: {
             testCase: {input: Schema.Finite, expected: Schema.Finite},
-            evaluation: {result: Schema.Finite, expected: Schema.Finite},
         },
         testCases: [
             {input: 1, expected: 2, tags: ['small']},
@@ -104,8 +109,17 @@ CLI.run({
             B: {program: (input: number) => Effect.succeed(input + 2)},
             C: {program: (input: number) => Effect.succeed(input * 3)},
         },
-        evaluate: (result, expected) => [
-            {key: 'value', result, expected, label: classify(result, expected)},
-        ],
+        evaluations: {
+            value: {
+                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                evaluate: (output, expected) =>
+                    Effect.succeed({
+                        result: output,
+                        expected,
+                        label: classify(output, expected),
+                    }),
+                aggregates: [Classify.precision(), Classify.recall()],
+            },
+        },
     },
 });

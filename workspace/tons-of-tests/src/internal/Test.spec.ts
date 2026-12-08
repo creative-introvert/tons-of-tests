@@ -1,98 +1,107 @@
 import * as t from '@effect/vitest';
-import {Array as A, Effect, Exit, Option, Result, Schema, Stream} from 'effect';
+import {
+    Deferred,
+    Effect,
+    Exit,
+    Fiber,
+    Option,
+    Result,
+    Schema,
+    Stream,
+} from 'effect';
 
-import {Stats, makeClassify} from '../Classify.js';
-import type {Evaluate, EvaluationResult, TestResult} from '../Test.js';
+import * as Aggregate from '../Aggregate.js';
+import * as Classify from '../Classify.js';
+import * as Label from '../Label.js';
+import * as Score from '../Score.js';
+import type {EvaluationSummary, TestResult} from '../Test.js';
 import * as Test from '../Test.js';
 import {
     TestRepository,
     TestRun,
     type TestResultSchemas,
 } from '../Test.repository.js';
-import {
-    all,
-    diff,
-    filterResults,
-    makeSha256,
-    resultKey,
-    runCollectRecord,
-} from './Test.js';
+import {NEGATIVE, NEUTRAL, POSITIVE} from '../Valence.js';
+import {makeSha256, resultKey} from './Test.js';
 
-const run = TestRun.make({
-    store: 'cache',
-    id: 1,
-    name: 'suite',
-    variant: 'default',
-    state: 'Complete',
-});
-const numberSchemas = {
-    testCase: {input: Schema.Finite, expected: Schema.Finite},
-    evaluation: {result: Schema.Finite, expected: Schema.Finite},
+const numberValues = {result: Schema.Finite, expected: Schema.Finite};
+
+const answer: Test.Evaluation<number, number, number, number> = {
+    schemas: numberValues,
+    evaluate: (output, expected) =>
+        Effect.succeed({
+            result: output,
+            expected,
+            label: output === expected ? 'TP' : 'FP',
+        }),
+    aggregates: [Label.count({label: 'TP'})],
 };
 
-type AnyResult = TestResult<number, number | null, number | null>;
+const numberSuite = {
+    name: 'numbers',
+    schemas: {testCase: {input: Schema.Finite, expected: Schema.Finite}},
+    evaluations: {answer},
+};
 
-const mkResult = <
-    R extends Schema.Json = number,
-    E extends Schema.Json = number,
->(args: {
+/** A result of a case whose expected value equals its input. */
+const mkResult = ({
+    input,
+    result = input,
+    evaluation = 'answer',
+    label = 'TP',
+    ordering = 0,
+}: {
     input: number;
-    expected: E;
-    result: R;
-    label: TestResult['label'];
-    timeMillis: number;
+    result?: number;
+    evaluation?: string;
+    label?: string;
     ordering?: number;
-    key?: string;
-    resultOrdering?: number;
-}): TestResult<number, R, E> => ({
-    id: makeSha256({
-        input: args.input,
-        result: args.result,
-        expected: args.expected,
-        label: args.label,
-        key: args.key ?? 'result',
-    }),
-    hashTestCase: makeSha256({input: args.input, expected: args.expected}),
-    key: args.key ?? 'result',
-    ordering: args.ordering ?? 0,
-    resultOrdering: args.resultOrdering ?? 0,
-    input: args.input,
-    result: args.result,
-    expected: args.expected,
-    label: args.label,
-    tags: [],
-    timeMillis: args.timeMillis,
-});
+}): TestResult<number, number, number> => {
+    const hashTestCase = makeSha256({input, expected: input});
+    return {
+        id: makeSha256({
+            hashTestCase,
+            evaluation,
+            label,
+            input,
+            result,
+            expected: input,
+        }),
+        hashTestCase,
+        evaluation,
+        ordering,
+        label,
+        input,
+        result,
+        expected: input,
+        tags: [],
+    };
+};
 
-const mkFN = (args: {
-    input: number;
-    expected: number;
-    timeMillis: number;
-    ordering?: number;
-}): AnyResult => mkResult<null, number>({...args, result: null, label: 'FN'});
-
-const mkTN = (args: {
-    input: number;
-    timeMillis: number;
-    ordering?: number;
-}): AnyResult =>
-    mkResult<null, null>({...args, expected: null, result: null, label: 'TN'});
-
-const collect = (results: readonly AnyResult[]) =>
-    Stream.fromIterable(results).pipe(runCollectRecord(run));
-
-const saveRun = <I, A, B>(
+const saveRun = <I>(
     selection: Pick<TestRun, 'name' | 'variant'>,
-    results: ReadonlyArray<TestResult<I, A, B>>,
-    schemas: TestResultSchemas<I, A, B>,
+    results: ReadonlyArray<TestResult<I>>,
+    suite: TestResultSchemas<I>,
 ) =>
     Effect.gen(function* () {
         const repository = yield* TestRepository;
         const saved = yield* repository.withTestRun(selection, run =>
-            repository.insertTestResults(results, run, schemas),
+            repository.insertTestResults(results, run, suite),
         );
         return saved.run;
     });
+
+/** Drops `format`, which only compares by reference. */
+const view = (summaries: ReadonlyArray<EvaluationSummary>) =>
+    summaries.map(({evaluation, cases, aggregates}) => ({
+        evaluation,
+        cases,
+        aggregates: aggregates.map(({name, valence, value}) => ({
+            name,
+            valence,
+            value,
+        })),
+    }));
 
 t.describe('variant selection', () => {
     t.it.effect.each([undefined, 'default'])(
@@ -101,8 +110,7 @@ t.describe('variant selection', () => {
             Effect.gen(function* () {
                 const program = (input: number) => Effect.succeed(input);
                 const suite = {
-                    name: 'single-program',
-                    schemas: numberSchemas,
+                    ...numberSuite,
                     testCases: [{input: 1, expected: 1}],
                     program,
                 };
@@ -135,8 +143,7 @@ t.describe('variant selection', () => {
                         return input;
                     });
                 const suite = {
-                    name: 'selection-failure',
-                    schemas: numberSchemas,
+                    ...numberSuite,
                     testCases: Stream.fromEffect(
                         Effect.sync(() => {
                             cases++;
@@ -146,11 +153,14 @@ t.describe('variant selection', () => {
                     variants: Object.fromEntries(
                         variants.map(name => [name, {program}]),
                     ),
-                    evaluate: (result: number, expected: number) => {
-                        evaluations++;
-                        return [
-                            {key: 'result', result, expected, label: 'TP'},
-                        ] as const;
+                    evaluations: {
+                        answer: {
+                            ...answer,
+                            evaluate: (output: number, expected: number) => {
+                                evaluations++;
+                                return answer.evaluate(output, expected);
+                            },
+                        },
                     },
                 };
                 const selectionError = yield* Test.selectVariant(
@@ -182,8 +192,6 @@ t.describe('variant selection', () => {
             const error = yield* Test.selectVariant(
                 {
                     name: 'single-program',
-                    schemas: numberSchemas,
-                    testCases: [],
                     program: (input: number) => Effect.succeed(input),
                 },
                 'A',
@@ -198,12 +206,7 @@ t.describe('variant selection', () => {
             Effect.gen(function* () {
                 const program = (input: number) => Effect.succeed(input);
                 const selected = yield* Test.selectVariant(
-                    {
-                        name: 'exact-id',
-                        schemas: numberSchemas,
-                        testCases: [],
-                        variants: {[name]: {program}},
-                    },
+                    {name: 'exact-id', variants: {[name]: {program}}},
                     name,
                 );
                 t.expect(selected).toEqual({name, program});
@@ -223,8 +226,7 @@ t.describe('variant selection', () => {
                     });
                 const exit = yield* Test.all(
                     {
-                        name: 'invalid-id',
-                        schemas: numberSchemas,
+                        ...numberSuite,
                         testCases: Stream.fromEffect(
                             Effect.sync(() => {
                                 cases++;
@@ -239,11 +241,7 @@ t.describe('variant selection', () => {
                     {variant: 'A'},
                 ).pipe(Stream.runDrain, Effect.exit);
                 t.expect({defect: Exit.hasDies(exit), cases, programs}).toEqual(
-                    {
-                        defect: true,
-                        cases: 0,
-                        programs: 0,
-                    },
+                    {defect: true, cases: 0, programs: 0},
                 );
             }),
     );
@@ -260,8 +258,7 @@ t.describe('variant selection', () => {
                         return input;
                     });
                 const shared = {
-                    name: 'invalid-definition',
-                    schemas: numberSchemas,
+                    ...numberSuite,
                     testCases: Stream.fromEffect(
                         Effect.sync(() => {
                             cases++;
@@ -277,11 +274,7 @@ t.describe('variant selection', () => {
                 const output = Test.all(suite, {variant: 'A'});
                 const exit = yield* output.pipe(Stream.runDrain, Effect.exit);
                 t.expect({defect: Exit.hasDies(exit), cases, programs}).toEqual(
-                    {
-                        defect: true,
-                        cases: 0,
-                        programs: 0,
-                    },
+                    {defect: true, cases: 0, programs: 0},
                 );
             }),
     );
@@ -292,8 +285,7 @@ t.describe('variant selection', () => {
             Effect.gen(function* () {
                 const calls: string[] = [];
                 const suite = {
-                    name: 'independent-programs',
-                    schemas: numberSchemas,
+                    ...numberSuite,
                     testCases: [
                         {input: 1, expected: 2},
                         {input: 1, expected: 2},
@@ -360,10 +352,9 @@ t.describe('all', () => {
                     {input: 2, expected: 4, tags: ['duplicate']},
                 ];
                 let calls = 0;
-                const results = all(
+                const results = Test.all(
                     {
-                        name: 'duplicates',
-                        schemas: numberSchemas,
+                        ...numberSuite,
                         testCases:
                             source === 'array'
                                 ? cases
@@ -405,280 +396,324 @@ t.describe('all', () => {
     );
 
     t.it.effect.each([
-        {
-            description: 'array test cases keep source ordering',
-            testCases: cases,
-            expected: [
-                {input: 1, ordering: 0},
-                {input: 2, ordering: 1},
-                {input: 3, ordering: 2},
-            ],
-        },
-        {
-            description: 'stream test cases keep source ordering',
-            testCases: Stream.fromIterable(cases),
-            expected: [
-                {input: 1, ordering: 0},
-                {input: 2, ordering: 1},
-                {input: 3, ordering: 2},
-            ],
-        },
-    ])('$description', ({testCases, expected}) =>
+        {source: 'array', testCases: cases},
+        {source: 'stream', testCases: Stream.fromIterable(cases)},
+    ])('$source test cases keep source ordering', ({testCases}) =>
         Effect.gen(function* () {
-            const results = yield* all({
-                name: 'all-source-shapes',
-                schemas: numberSchemas,
+            const results = yield* Test.all({
+                ...numberSuite,
                 testCases,
                 program: (input: number) => Effect.succeed(input * 2),
             }).pipe(Stream.runCollect);
 
             t.expectTypeOf(results[0].result).toEqualTypeOf<number>();
             t.expect(
-                Array.from(results, ({input, ordering}) => ({input, ordering})),
-            ).toStrictEqual(expected);
+                results.map(({input, ordering}) => ({input, ordering})),
+            ).toEqual([
+                {input: 1, ordering: 0},
+                {input: 2, ordering: 1},
+                {input: 3, ordering: 2},
+            ]);
         }),
     );
 
     t.it.effect(
-        'infers evaluation values separately from the program output',
+        'runs the program once per case, each evaluation once per case, and emits results by case, then declared order',
         () =>
             Effect.gen(function* () {
-                const results = yield* all({
-                    name: 'inferred-evaluation',
-                    schemas: {
-                        testCase: {
-                            input: Schema.Finite,
-                            expected: Schema.Struct({amount: Schema.Finite}),
-                        },
-                        evaluation: {
-                            result: Schema.String,
-                            expected: Schema.Finite,
+                const calls = {program: 0, first: 0, second: 0};
+                const counted = (
+                    name: 'first' | 'second',
+                ): Test.Evaluation<number, number, number, number> => ({
+                    ...answer,
+                    evaluate: (output, expected) =>
+                        Effect.suspend(() => {
+                            calls[name]++;
+                            return answer.evaluate(output, expected);
+                        }),
+                });
+                const results = yield* Test.all(
+                    {
+                        ...numberSuite,
+                        testCases: [1, 2, 3].map(n => ({
+                            input: n,
+                            expected: n,
+                        })),
+                        program: (input: number) =>
+                            Effect.sync(() => {
+                                calls.program++;
+                                return input;
+                            }),
+                        evaluations: {
+                            first: counted('first'),
+                            second: counted('second'),
                         },
                     },
-                    testCases: [{input: 1, expected: {amount: 2}}],
-                    program: (input: number) =>
-                        Effect.succeed({amount: String(input)}),
-                    evaluate: (output, expected) => [
-                        {
-                            key: 'amount',
-                            result: output.amount,
-                            expected: expected.amount,
-                            label: 'FP',
-                        },
+                    {concurrency: 3},
+                ).pipe(Stream.runCollect);
+                t.expect({
+                    calls,
+                    results: results.map(({ordering, evaluation}) => [
+                        ordering,
+                        evaluation,
+                    ]),
+                }).toEqual({
+                    calls: {program: 3, first: 3, second: 3},
+                    results: [
+                        [0, 'first'],
+                        [0, 'second'],
+                        [1, 'first'],
+                        [1, 'second'],
+                        [2, 'first'],
+                        [2, 'second'],
                     ],
-                }).pipe(Stream.runCollect);
-
-                t.expectTypeOf(results).toEqualTypeOf<
-                    Array<TestResult<number, string, number>>
-                >();
-                t.expect(results[0]).toMatchObject({
-                    key: 'amount',
-                    result: '1',
-                    expected: 2,
-                    label: 'FP',
                 });
             }),
     );
 
+    t.it.effect('starts an evaluation only after the one before it ends', () =>
+        Effect.gen(function* () {
+            const firstStarted = yield* Deferred.make<void>();
+            const releaseFirst = yield* Deferred.make<void>();
+            let secondStarted = false;
+            const fiber = yield* Test.all({
+                ...numberSuite,
+                testCases: [{input: 1, expected: 1}],
+                program: (input: number) => Effect.succeed(input),
+                evaluations: {
+                    first: {
+                        ...answer,
+                        evaluate: (output: number, expected: number) =>
+                            Deferred.succeed(firstStarted, undefined).pipe(
+                                Effect.andThen(Deferred.await(releaseFirst)),
+                                Effect.andThen(
+                                    answer.evaluate(output, expected),
+                                ),
+                            ),
+                    },
+                    second: {
+                        ...answer,
+                        evaluate: (output: number, expected: number) =>
+                            Effect.suspend(() => {
+                                secondStarted = true;
+                                return answer.evaluate(output, expected);
+                            }),
+                    },
+                },
+            }).pipe(Stream.runCollect, Effect.forkChild);
+            yield* Deferred.await(firstStarted);
+            // Give a concurrently started evaluation the chance to run.
+            yield* Effect.repeat(Effect.yieldNow, {times: 10});
+            const startedWhileHeld = secondStarted;
+            yield* Deferred.succeed(releaseFirst, undefined);
+            const results = yield* Fiber.join(fiber);
+            t.expect({
+                startedWhileHeld,
+                evaluations: results.map(({evaluation}) => evaluation),
+            }).toEqual({
+                startedWhileHeld: false,
+                evaluations: ['first', 'second'],
+            });
+        }),
+    );
+
     t.it.effect(
-        'runs one inference per case and keeps separately keyed results',
+        'fails with the error of an evaluate without emitting any result of that case or starting later evaluations',
         () =>
             Effect.gen(function* () {
-                const fields = [
-                    'budget',
-                    'authority',
-                    'need',
-                    'timeline',
-                ] as const;
-                type Bant = Record<(typeof fields)[number], number>;
-                const expected: Bant = {
-                    budget: 1,
-                    authority: 1,
-                    need: 1,
-                    timeline: 1,
-                };
-                const classify = makeClassify({
-                    isEqual: Schema.toEquivalence(Schema.Finite),
-                });
-                const evaluate: Evaluate<Bant, Bant, number, number> = (
-                    output,
-                    expected,
-                ) =>
-                    A.map(fields, key => ({
-                        key,
-                        result: output[key],
-                        expected: expected[key],
-                        label: classify(output[key], expected[key]),
-                    }));
-                let calls = 0;
-                const results = yield* all(
-                    {
-                        name: 'bant',
-                        schemas: {
-                            testCase: {
-                                input: Schema.String,
-                                expected: Schema.Struct({
-                                    budget: Schema.Finite,
-                                    authority: Schema.Finite,
-                                    need: Schema.Finite,
-                                    timeline: Schema.Finite,
-                                }),
-                            },
-                            evaluation: numberSchemas.evaluation,
+                const failure = {_tag: 'JudgeUnavailable'} as const;
+                const emitted: Array<readonly [number, string]> = [];
+                const thirdOutputs: number[] = [];
+                const error = yield* Test.all({
+                    ...numberSuite,
+                    testCases: [
+                        {input: 1, expected: 1},
+                        {input: 2, expected: 2},
+                    ],
+                    program: (input: number) => Effect.succeed(input),
+                    evaluations: {
+                        first: answer,
+                        second: {
+                            ...answer,
+                            evaluate: (output: number, expected: number) =>
+                                output === 2
+                                    ? Effect.fail(failure)
+                                    : answer.evaluate(output, expected),
                         },
-                        testCases: [
-                            {input: 'call-1', expected},
-                            {input: 'call-2', expected},
-                        ],
-                        program: () =>
-                            Effect.sync(() => {
-                                calls++;
-                                return expected;
-                            }),
-                        evaluate,
+                        third: {
+                            ...answer,
+                            evaluate: (output: number, expected: number) =>
+                                Effect.suspend(() => {
+                                    thirdOutputs.push(output);
+                                    return answer.evaluate(output, expected);
+                                }),
+                        },
                     },
-                    {concurrency: 2},
-                ).pipe(Stream.runCollect);
-
-                t.expect(calls).toBe(2);
-                t.expect(
-                    results.map(
-                        ({
-                            key,
-                            ordering,
-                            resultOrdering,
-                            hashTestCase,
-                            label,
-                            result,
-                            expected: value,
-                        }) => ({
-                            key,
-                            ordering,
-                            resultOrdering,
-                            hashTestCase,
-                            label,
-                            result,
-                            expected: value,
+                }).pipe(
+                    Stream.tap(({ordering, evaluation}) =>
+                        Effect.sync(() => {
+                            emitted.push([ordering, evaluation]);
                         }),
                     ),
-                ).toEqual(
-                    ['call-1', 'call-2'].flatMap((input, ordering) =>
-                        fields.map((key, resultOrdering) => ({
-                            key,
-                            ordering,
-                            resultOrdering,
-                            hashTestCase: makeSha256({input, expected}),
-                            label: 'TP',
-                            result: 1,
-                            expected: 1,
-                        })),
-                    ),
+                    Stream.runDrain,
+                    Effect.flip,
                 );
-                t.expect(new Set(results.map(r => r.id)).size).toBe(8);
-                const collected = yield* Stream.fromIterable(results).pipe(
-                    runCollectRecord(run),
-                );
-                t.expect(Object.keys(collected.testResultsByKey)).toHaveLength(
-                    8,
-                );
-                t.expect(collected.stats).toMatchObject({
-                    total: 8,
-                    testCases: 2,
-                    counts: {TP: 8},
+                t.expect({error, emitted, thirdOutputs}).toEqual({
+                    error: failure,
+                    emitted: [
+                        [0, 'first'],
+                        [0, 'second'],
+                        [0, 'third'],
+                    ],
+                    thirdOutputs: [1],
                 });
-            }),
-    );
-
-    t.it.effect(
-        'reordering evaluation results preserves their identities',
-        () =>
-            Effect.gen(function* () {
-                const evaluate: Evaluate<number, number> = (
-                    result,
-                    expected,
-                ) => [
-                    {key: 'first', result, expected, label: 'TP'},
-                    {key: 'second', result, expected, label: 'TP'},
-                ];
-                const suite = {
-                    name: 'order',
-                    schemas: numberSchemas,
-                    testCases: [{input: 1, expected: 1}],
-                    program: Effect.succeed,
-                    evaluate,
-                };
-                const first = yield* all(suite).pipe(Stream.runCollect);
-                const second = yield* all({
-                    ...suite,
-                    evaluate: (result: number, expected: number) =>
-                        A.reverse(evaluate(result, expected)),
-                }).pipe(Stream.runCollect);
-                t.expect(second.map(({key, id}) => ({key, id}))).toEqual(
-                    first.map(({key, id}) => ({key, id})).reverse(),
-                );
-                t.expect(second.map(r => r.resultOrdering)).toEqual([0, 1]);
             }),
     );
 
     t.it.effect.each([
-        {name: 'empty results', results: []},
+        {problem: 'no evaluations', evaluations: {}},
+        {problem: 'an empty evaluation name', evaluations: {'': answer}},
         {
-            name: 'empty key',
-            results: [{key: '', result: 1, expected: 1, label: 'TP' as const}],
+            problem: 'a comma in an evaluation name',
+            evaluations: {'quality,latency': answer},
         },
         {
-            name: 'duplicate keys',
-            results: [
-                {key: 'budget', result: 1, expected: 1, label: 'TP' as const},
-                {key: 'budget', result: 2, expected: 1, label: 'FP' as const},
-            ],
+            problem: 'an empty aggregate name',
+            evaluations: {
+                answer: {
+                    ...answer,
+                    aggregates: [
+                        Aggregate.make({
+                            name: '',
+                            initial: () => 0,
+                            step: n => n,
+                            finish: n => Option.some(n),
+                        }),
+                    ],
+                },
+            },
         },
-    ])('rejects $name before emitting a partial case', ({results}) =>
-        Effect.gen(function* () {
-            const emitted: TestResult[] = [];
-            const suite = {
-                name: 'invalid-evaluation',
-                schemas: numberSchemas,
-                testCases: [{input: 1, expected: 1}],
-                program: Effect.succeed,
-                evaluate: (): readonly EvaluationResult<number, number>[] =>
-                    results,
-            };
-            // Exercise JavaScript callers that cannot enforce the non-empty return type.
-            // @ts-expect-error evaluate must return a non-empty array.
-            const output = all(suite);
-            const exit = yield* output.pipe(
-                Stream.tap(result =>
-                    Effect.sync(() => {
-                        emitted.push(result);
-                    }),
-                ),
-                Stream.runDrain,
-                Effect.exit,
-            );
-            t.expect(Exit.isFailure(exit)).toBe(true);
-            t.expect(emitted).toEqual([]);
-        }),
+        {
+            problem: 'no aggregates',
+            evaluations: {answer: {...answer, aggregates: []}},
+        },
+        {
+            problem: 'a repeated aggregate name',
+            evaluations: {
+                answer: {
+                    ...answer,
+                    aggregates: [Classify.precision(), Classify.precision()],
+                },
+            },
+        },
+        {
+            problem: 'one label with two valences',
+            evaluations: {
+                answer: {
+                    ...answer,
+                    aggregates: [
+                        Label.count({label: 'refused', valence: NEGATIVE}),
+                        Label.share({label: 'refused', valence: POSITIVE}),
+                    ],
+                },
+            },
+        },
+    ])(
+        'dies for $problem before consuming cases or aggregating',
+        ({evaluations}) =>
+            Effect.gen(function* () {
+                let cases = 0;
+                let programs = 0;
+                const suite = {
+                    ...numberSuite,
+                    testCases: Stream.fromEffect(
+                        Effect.sync(() => {
+                            cases++;
+                            return {input: 1, expected: 1};
+                        }),
+                    ),
+                    program: (input: number) =>
+                        Effect.sync(() => {
+                            programs++;
+                            return input;
+                        }),
+                    evaluations,
+                };
+                // JavaScript callers can supply invalid evaluations.
+                const untypedAll = Test.all as (
+                    suite: unknown,
+                ) => Stream.Stream<unknown, unknown>;
+                const untypedAggregation = Test.makeRunAggregation as (
+                    suite: unknown,
+                ) => Effect.Effect<unknown>;
+                const all = yield* untypedAll(suite).pipe(
+                    Stream.runDrain,
+                    Effect.exit,
+                );
+                const aggregation = yield* Effect.exit(
+                    untypedAggregation(suite),
+                );
+                t.expect({
+                    all: Exit.hasDies(all),
+                    aggregation: Exit.hasDies(aggregation),
+                    cases,
+                    programs,
+                }).toEqual({
+                    all: true,
+                    aggregation: true,
+                    cases: 0,
+                    programs: 0,
+                });
+            }),
+    );
+
+    t.it.effect(
+        'reordering evaluations keeps result identities and follows the declared order',
+        () =>
+            Effect.gen(function* () {
+                const suite = {
+                    ...numberSuite,
+                    testCases: [{input: 1, expected: 1}],
+                    program: (input: number) => Effect.succeed(input),
+                    evaluations: {first: answer, second: answer},
+                };
+                const first = yield* Test.all(suite).pipe(Stream.runCollect);
+                const second = yield* Test.all({
+                    ...suite,
+                    evaluations: {second: answer, first: answer},
+                }).pipe(Stream.runCollect);
+                t.expect(
+                    second.map(({evaluation, id}) => ({evaluation, id})),
+                ).toEqual(
+                    first
+                        .map(({evaluation, id}) => ({evaluation, id}))
+                        .reverse(),
+                );
+            }),
     );
 
     t.it.effect('preserves inference failures without evaluating', () =>
         Effect.gen(function* () {
             const failure = {_tag: 'InferenceError'} as const;
             let evaluations = 0;
-            const result = yield* all({
-                name: 'failed-inference',
-                schemas: numberSchemas,
+            const result = yield* Test.all({
+                ...numberSuite,
                 testCases: [{input: 1, expected: 1}],
-                program: () => Effect.fail(failure),
-                evaluate: (output: number, expected: number) => {
-                    evaluations++;
-                    return [
-                        {key: 'result', result: output, expected, label: 'TP'},
-                    ];
+                program: (_input: number) => Effect.fail(failure),
+                evaluations: {
+                    answer: {
+                        ...answer,
+                        evaluate: (output: number, expected: number) => {
+                            evaluations++;
+                            return answer.evaluate(output, expected);
+                        },
+                    },
                 },
             }).pipe(Stream.runCollect, Effect.result);
-            t.expect(result).toEqual(Result.fail(failure));
-            t.expect(evaluations).toBe(0);
+            t.expect({result, evaluations}).toEqual({
+                result: Result.fail(failure),
+                evaluations: 0,
+            });
         }),
     );
 
@@ -697,14 +732,7 @@ t.describe('all', () => {
                 const output = {_tag: 'Timeout'} as const;
                 const evaluated: (typeof Output.Type)[] = [];
                 const results = yield* Test.all({
-                    name: 'handled-error',
-                    schemas: {
-                        testCase: {
-                            input: Schema.Finite,
-                            expected: Schema.Finite,
-                        },
-                        evaluation: {result: Output, expected: Schema.Finite},
-                    },
+                    ...numberSuite,
                     testCases: [{input: 1, expected: 1}],
                     program: (_input: number) =>
                         Effect.fail(new TimedOut()).pipe(
@@ -712,16 +740,22 @@ t.describe('all', () => {
                                 Effect.succeed(output),
                             ),
                         ),
-                    evaluate: (result, expected) => {
-                        evaluated.push(result);
-                        return [
-                            {
-                                key: 'answer',
-                                result,
-                                expected,
-                                label: 'failure-timeout',
-                            },
-                        ];
+                    evaluations: {
+                        answer: {
+                            schemas: {result: Output, expected: Schema.Finite},
+                            evaluate: (result, expected) =>
+                                Effect.sync(() => {
+                                    evaluated.push(result);
+                                    return {
+                                        result,
+                                        expected,
+                                        label: 'failure-timeout',
+                                    };
+                                }),
+                            aggregates: [
+                                Label.count({label: 'failure-timeout'}),
+                            ],
+                        },
                     },
                 }).pipe(Stream.runCollect);
                 t.expect({
@@ -738,251 +772,9 @@ t.describe('all', () => {
     );
 });
 
-t.describe('runCollectRecord', () => {
-    t.it.effect.each([
-        {description: 'empty stream', input: [], expected: 0},
-        {
-            description: 'non-empty stream',
-            input: [
-                mkResult({
-                    input: 1,
-                    expected: 1,
-                    result: 1,
-                    label: 'TP',
-                    timeMillis: 2,
-                }),
-            ],
-            expected: 1,
-        },
-    ])('keeps repeated runs separate: $description', ({input, expected}) =>
-        Effect.gen(function* () {
-            const collect = Stream.fromIterable(input).pipe(
-                runCollectRecord(run),
-            );
-            const first = yield* collect;
-            const second = yield* collect;
-
-            t.expect(first.stats.total).toBe(expected);
-            t.expect(second.stats.total).toBe(expected);
-            t.expect(second.testCaseHashes).toEqual(first.testCaseHashes);
-            t.expect(second.testCaseHashes).not.toBe(first.testCaseHashes);
-        }),
-    );
-
-    t.it.effect('empty stream -> empty stats with none-options', () =>
-        Effect.gen(function* () {
-            const out = yield* collect([]);
-            t.expect(out).toEqual({
-                id: run.id,
-                name: run.name,
-                variant: run.variant,
-                store: run.store,
-                state: run.state,
-                stats: Stats.empty(),
-                statsByKey: new Map(),
-                testCaseHashes: [],
-                testResultsByKey: {},
-                testResultKeys: [],
-            });
-        }),
-    );
-
-    t.it.effect(
-        'mixed labels -> correct counts, precision, recall, time stats',
-        () =>
-            Effect.gen(function* () {
-                const results: AnyResult[] = [
-                    mkResult({
-                        input: 1,
-                        expected: 1,
-                        result: 1,
-                        label: 'TP',
-                        timeMillis: 10,
-                    }),
-                    mkResult({
-                        input: 2,
-                        expected: 2,
-                        result: 2,
-                        label: 'TP',
-                        timeMillis: 20,
-                    }),
-                    mkResult({
-                        input: 3,
-                        expected: 3,
-                        result: 4,
-                        label: 'FP',
-                        timeMillis: 30,
-                    }),
-                    mkFN({input: 4, expected: 4, timeMillis: 40}),
-                    mkTN({input: 5, timeMillis: 50}),
-                ];
-                const out = yield* collect(results);
-                t.expect(out.stats.counts.TP).toBe(2);
-                t.expect(out.stats.counts.FP).toBe(1);
-                t.expect(out.stats.counts.FN).toBe(1);
-                t.expect(out.stats.counts.TN).toBe(1);
-                t.expect(out.stats.total).toBe(5);
-                t.expect(out.stats.precision).toBeCloseTo(2 / 3);
-                t.expect(out.stats.recall).toBeCloseTo(2 / 3);
-                t.expect(Option.getOrThrow(out.stats.timeMin)).toBe(10);
-                t.expect(Option.getOrThrow(out.stats.timeMax)).toBe(50);
-                t.expect(Option.getOrThrow(out.stats.timeMean)).toBeCloseTo(30);
-                t.expect(Option.getOrThrow(out.stats.timeMedian)).toBe(30);
-            }),
-    );
-
-    t.it.effect(
-        'repeated result identities keep the last value and preserve row count',
-        () =>
-            Effect.gen(function* () {
-                const a = mkResult({
-                    input: 1,
-                    expected: 1,
-                    result: 1,
-                    label: 'TP',
-                    timeMillis: 1,
-                    ordering: 0,
-                });
-                const b = mkResult({
-                    input: 1,
-                    expected: 1,
-                    result: 2,
-                    label: 'FP',
-                    timeMillis: 2,
-                    ordering: 1,
-                });
-                const out = yield* collect([a, b]);
-                t.expect(Object.keys(out.testResultsByKey)).toHaveLength(1);
-                t.expect(out.testCaseHashes).toHaveLength(1);
-                t.expect(out.testResultKeys).toHaveLength(2);
-                t.expect(out.testResultsByKey[resultKey(a)].label).toBe('FP');
-            }),
-    );
-
-    t.it.effect(
-        'counts inference time once per case and recomputes filtered statistics',
-        () =>
-            Effect.gen(function* () {
-                const first = ['budget', 'authority', 'need', 'timeline'].map(
-                    (key, resultOrdering) =>
-                        mkResult({
-                            input: 1,
-                            expected: 1,
-                            result: 1,
-                            label: 'TP',
-                            timeMillis: 100,
-                            key,
-                            resultOrdering,
-                        }),
-                );
-                const second = mkResult({
-                    input: 2,
-                    expected: 2,
-                    result: 3,
-                    label: 'FP',
-                    timeMillis: 900,
-                    key: 'budget',
-                    ordering: 1,
-                });
-                const allResults = yield* collect([...first, second]);
-                const budget = filterResults(
-                    allResults,
-                    result => result.key === 'budget',
-                );
-                const failures = filterResults(
-                    budget,
-                    result => result.label === 'FP',
-                );
-                const empty = filterResults(allResults, () => false);
-
-                t.expect(
-                    [allResults, budget, failures, empty].map(({stats}) => ({
-                        total: stats.total,
-                        cases: stats.testCases,
-                        TP: stats.counts.TP,
-                        FP: stats.counts.FP,
-                        mean: Option.getOrNull(stats.timeMean),
-                        median: Option.getOrNull(stats.timeMedian),
-                    })),
-                ).toEqual([
-                    {total: 5, cases: 2, TP: 4, FP: 1, mean: 500, median: 500},
-                    {total: 2, cases: 2, TP: 1, FP: 1, mean: 500, median: 500},
-                    {total: 1, cases: 1, TP: 0, FP: 1, mean: 900, median: 900},
-                    {
-                        total: 0,
-                        cases: 0,
-                        TP: 0,
-                        FP: 0,
-                        mean: null,
-                        median: null,
-                    },
-                ]);
-            }),
-    );
-});
-
-t.describe('Test.diff', () => {
-    const mkStats = (overrides: Partial<Stats>) =>
-        Object.assign(Stats.empty(), overrides);
-
-    const mkRunResults = (stats: Stats) => ({
-        id: run.id,
-        name: run.name,
-        variant: run.variant,
-        state: run.state,
-        stats,
-        testCaseHashes: [],
-        testResultKeys: [],
-        testResultsByKey: {},
-    });
-
-    t.test.each([
-        {
-            description: 'no previous run -> returns raw stats',
-            previous: Option.none<ReturnType<typeof mkRunResults>>(),
-            current: mkStats({
-                counts: {TP: 3, FP: 1, TN: 0, FN: 0},
-                precision: 0.75,
-                recall: 0.5,
-            }),
-            expected: {
-                counts: {TP: 3, FP: 1, TN: 0, FN: 0},
-                precision: 0.75,
-                recall: 0.5,
-            },
-        },
-        {
-            description: 'with previous -> field-by-field delta',
-            previous: Option.some(
-                mkRunResults(
-                    mkStats({
-                        counts: {TP: 1, FP: 1, TN: 1, FN: 1},
-                        precision: 0.5,
-                        recall: 0.5,
-                    }),
-                ),
-            ),
-            current: mkStats({
-                counts: {TP: 3, FP: 0, TN: 2, FN: 1},
-                precision: 1,
-                recall: 0.75,
-            }),
-            expected: {
-                counts: {TP: 2, FP: -1, TN: 1, FN: 0},
-                precision: 0.5,
-                recall: 0.25,
-            },
-        },
-    ])('$description', ({previous, current, expected}) => {
-        const testRun = mkRunResults(current);
-        const out = diff({testRun, previousTestRun: previous});
-        t.expect(out).toMatchObject(expected);
-    });
-});
-
 t.describe('saved run comparison', () => {
     t.it.effect(
-        'matches case and key, compares decoded values, and includes added and removed results in saved order',
+        'matches case and evaluation, compares decoded values, and includes added and removed results in saved order',
         () =>
             Effect.gen(function* () {
                 const Value = Schema.Finite.pipe(
@@ -990,40 +782,28 @@ t.describe('saved run comparison', () => {
                         () => (a, b) => Math.abs(a) === Math.abs(b),
                     ),
                 );
-                const schemas = {
-                    testCase: {input: Schema.Finite},
-                    evaluation: {result: Value, expected: Value},
+                const suite = {
+                    schemas: {testCase: {input: Schema.Finite}},
+                    evaluations: Object.fromEntries(
+                        [
+                            'equal',
+                            'result',
+                            'expected',
+                            'removed',
+                            'label',
+                            'added',
+                        ].map(name => [
+                            name,
+                            {schemas: {result: Value, expected: Value}},
+                        ]),
+                    ),
                 };
                 const fromResults = [
-                    ...['equal', 'result', 'expected', 'removed-key'].map(
-                        (key, resultOrdering) =>
-                            mkResult({
-                                input: 1,
-                                result: 1,
-                                expected: 1,
-                                label: 'TP',
-                                timeMillis: 10,
-                                key,
-                                resultOrdering,
-                            }),
+                    ...['equal', 'result', 'expected', 'removed'].map(
+                        evaluation => mkResult({input: 1, evaluation}),
                     ),
-                    mkResult({
-                        input: 2,
-                        result: 1,
-                        expected: 1,
-                        label: 'TP',
-                        timeMillis: 20,
-                        key: 'label',
-                        ordering: 1,
-                    }),
-                    mkResult({
-                        input: 3,
-                        result: 1,
-                        expected: 1,
-                        label: 'TP',
-                        timeMillis: 30,
-                        ordering: 2,
-                    }),
+                    mkResult({input: 2, evaluation: 'label', ordering: 1}),
+                    mkResult({input: 3, evaluation: 'equal', ordering: 2}),
                 ];
                 const toResults: TestResult<number, number, number>[] = [
                     {
@@ -1032,63 +812,43 @@ t.describe('saved run comparison', () => {
                         label: 'FP',
                         ordering: 0,
                     },
-                    mkResult({
-                        input: 4,
-                        result: 1,
-                        expected: 1,
-                        label: 'TP',
-                        timeMillis: 40,
-                        ordering: 1,
-                    }),
-                    {
-                        ...fromResults[2],
-                        id: 'changed-expected',
-                        expected: 3,
-                        ordering: 2,
-                        resultOrdering: 0,
-                    },
+                    mkResult({input: 4, evaluation: 'equal', ordering: 1}),
                     {
                         ...fromResults[0],
                         id: 'equivalent-values',
                         result: -1,
                         expected: -1,
                         tags: ['new-tag'],
-                        timeMillis: 100,
                         ordering: 2,
-                        resultOrdering: 1,
                     },
                     {
                         ...fromResults[1],
                         id: 'changed-result',
                         result: 2,
                         ordering: 2,
-                        resultOrdering: 2,
                     },
-                    mkResult({
-                        input: 1,
-                        result: 1,
-                        expected: 1,
-                        label: 'TP',
-                        timeMillis: 10,
-                        key: 'added-key',
+                    {
+                        ...fromResults[2],
+                        id: 'changed-expected',
+                        expected: 3,
                         ordering: 2,
-                        resultOrdering: 3,
-                    }),
+                    },
+                    mkResult({input: 1, evaluation: 'added', ordering: 2}),
                 ];
                 const from = yield* saveRun(
                     {name: 'comparison', variant: 'A'},
                     fromResults,
-                    schemas,
+                    suite,
                 );
                 const to = yield* saveRun(
                     {name: 'comparison', variant: 'B'},
-                    A.reverse(toResults),
-                    schemas,
+                    toResults.toReversed(),
+                    suite,
                 );
                 const comparisons = yield* Test.compareRuns({
                     from,
                     to,
-                    schemas,
+                    suite,
                 }).pipe(Stream.runCollect);
                 t.expect(comparisons).toEqual([
                     {
@@ -1100,19 +860,19 @@ t.describe('saved run comparison', () => {
                     {_tag: 'OnlyTo', to: toResults[1]},
                     {
                         _tag: 'Matched',
-                        from: fromResults[2],
-                        to: toResults[2],
-                        changed: true,
-                    },
-                    {
-                        _tag: 'Matched',
                         from: fromResults[0],
-                        to: toResults[3],
+                        to: toResults[2],
                         changed: false,
                     },
                     {
                         _tag: 'Matched',
                         from: fromResults[1],
+                        to: toResults[3],
+                        changed: true,
+                    },
+                    {
+                        _tag: 'Matched',
+                        from: fromResults[2],
                         to: toResults[4],
                         changed: true,
                     },
@@ -1121,7 +881,7 @@ t.describe('saved run comparison', () => {
                     {_tag: 'OnlyFrom', from: fromResults[5]},
                 ]);
                 t.expect(
-                    yield* Test.compareRuns({from, to: from, schemas}).pipe(
+                    yield* Test.compareRuns({from, to: from, suite}).pipe(
                         Stream.runCollect,
                     ),
                 ).toEqual(
@@ -1138,31 +898,24 @@ t.describe('saved run comparison', () => {
     t.it.effect('keeps additions and removals across result batches', () =>
         Effect.gen(function* () {
             const rows = Array.from({length: 125}, (_, index) =>
-                mkResult({
-                    input: index,
-                    result: index,
-                    expected: index,
-                    label: 'TP',
-                    timeMillis: index + 1,
-                    ordering: index,
-                }),
+                mkResult({input: index, ordering: index}),
             );
             const from = yield* saveRun(
                 {name: 'batches', variant: 'A'},
                 rows.slice(0, 110),
-                numberSchemas,
+                numberSuite,
             );
             const to = yield* saveRun(
                 {name: 'batches', variant: 'B'},
                 rows
                     .slice(50)
                     .filter(({input}) => input !== 70 && input !== 105),
-                numberSchemas,
+                numberSuite,
             );
             const comparisons = yield* Test.compareRuns({
                 from,
                 to,
-                schemas: numberSchemas,
+                suite: numberSuite,
             }).pipe(Stream.runCollect);
             t.expect(comparisons).toEqual([
                 ...rows
@@ -1182,6 +935,102 @@ t.describe('saved run comparison', () => {
             ]);
         }).pipe(Effect.provide(TestRepository.TestLayer)),
     );
+
+    type Outcome = {label: string; score?: number};
+
+    t.it.effect.each<{
+        change: string;
+        from: Outcome;
+        to: Outcome;
+        changed: boolean;
+    }>([
+        {
+            change: 'nothing',
+            from: {label: 'TP'},
+            to: {label: 'TP'},
+            changed: false,
+        },
+        {
+            change: 'nothing, with a score',
+            from: {label: 'TP', score: 1},
+            to: {label: 'TP', score: 1},
+            changed: false,
+        },
+        {
+            change: 'only the score',
+            from: {label: 'TP', score: 1},
+            to: {label: 'TP', score: 2},
+            changed: true,
+        },
+        {
+            change: 'a score that appears',
+            from: {label: 'TP'},
+            to: {label: 'TP', score: 0},
+            changed: true,
+        },
+        {
+            change: 'the label',
+            from: {label: 'TP'},
+            to: {label: 'failure-timeout'},
+            changed: true,
+        },
+        {
+            change: 'a custom label',
+            from: {label: 'failure-timeout'},
+            to: {label: 'failure-unavailable'},
+            changed: true,
+        },
+    ])(
+        'marks a match as changed in the result and its ID for $change',
+        ({from, to, changed}) =>
+            Effect.gen(function* () {
+                const save = Effect.fnUntraced(function* (
+                    variant: string,
+                    {label, score}: Outcome,
+                ) {
+                    const suite = {
+                        ...numberSuite,
+                        testCases: [{input: 1, expected: 1}],
+                        program: (input: number) => Effect.succeed(input),
+                        evaluations: {
+                            answer: {
+                                ...answer,
+                                evaluate: (result: number, expected: number) =>
+                                    Effect.succeed({
+                                        result,
+                                        expected,
+                                        label,
+                                        score,
+                                    }),
+                            },
+                        },
+                    };
+                    const results = yield* Test.all(suite).pipe(
+                        Stream.runCollect,
+                    );
+                    return yield* saveRun(
+                        {name: 'score-comparison', variant},
+                        results,
+                        suite,
+                    );
+                });
+                const rows = yield* Test.compareRuns({
+                    from: yield* save('A', from),
+                    to: yield* save('B', to),
+                    suite: numberSuite,
+                }).pipe(Stream.runCollect);
+                t.expect(
+                    rows.map(row =>
+                        row._tag === 'Matched'
+                            ? {
+                                  changed: row.changed,
+                                  idChanged: row.from.id !== row.to.id,
+                              }
+                            : row._tag,
+                    ),
+                ).toEqual([{changed, idChanged: changed}]);
+            }).pipe(Effect.provide(TestRepository.TestLayer)),
+    );
 });
 
 t.it.effect(
@@ -1189,49 +1038,29 @@ t.it.effect(
     () =>
         Effect.gen(function* () {
             const repository = yield* TestRepository;
-            const cachedResult = mkResult({
-                input: 1,
-                result: 1,
-                expected: 1,
-                label: 'TP',
-                timeMillis: 10,
-            });
-            const snapshotResult = mkResult({
-                input: 1,
-                result: 2,
-                expected: 1,
-                label: 'FP',
-                timeMillis: 20,
-            });
+            const cachedResult = mkResult({input: 1});
+            const snapshotResult = mkResult({input: 1, result: 2, label: 'FP'});
             const cache = yield* saveRun(
                 {name: 'store-routing', variant: 'A'},
                 [cachedResult],
-                numberSchemas,
+                numberSuite,
             );
             const otherCache = yield* saveRun(
                 {name: 'store-routing', variant: 'B'},
                 [snapshotResult],
-                numberSchemas,
+                numberSuite,
             );
             const [snapshot] = yield* repository.commitTestRuns([otherCache]);
             t.expect(cache.id).toBe(snapshot.id);
             const comparisons = yield* Test.compareRuns({
                 from: snapshot,
                 to: cache,
-                schemas: numberSchemas,
+                suite: numberSuite,
             }).pipe(Stream.runCollect);
             const summaries = yield* Effect.forEach([cache, snapshot], run =>
-                Test.summarizeRun({run, schemas: numberSchemas}),
+                Test.summarizeRun({run, suite: numberSuite}),
             );
-            t.expect({
-                comparisons,
-                summaries: summaries.map(({run, stats}) => ({
-                    store: run.store,
-                    TP: stats.counts.TP,
-                    FP: stats.counts.FP,
-                    timeMean: stats.timeMean,
-                })),
-            }).toEqual({
+            t.expect({comparisons, summaries: summaries.map(view)}).toEqual({
                 comparisons: [
                     {
                         _tag: 'Matched',
@@ -1240,120 +1069,222 @@ t.it.effect(
                         changed: true,
                     },
                 ],
-                summaries: [
-                    {store: 'cache', TP: 1, FP: 0, timeMean: Option.some(10)},
+                summaries: [1, 0].map(tp => [
                     {
-                        store: 'snapshot',
-                        TP: 0,
-                        FP: 1,
-                        timeMean: Option.some(20),
+                        evaluation: 'answer',
+                        cases: 1,
+                        aggregates: [
+                            {
+                                name: 'count:TP',
+                                valence: POSITIVE,
+                                value: Option.some(tp),
+                            },
+                        ],
                     },
-                ],
+                ]),
             });
         }).pipe(Effect.provide(TestRepository.TestLayer)),
 );
 
 t.describe('saved run summaries', () => {
+    const scores: Test.Evaluation<number, number, number, number> = {
+        ...answer,
+        aggregates: [Score.count(), Score.median()],
+    };
+
     t.it.effect(
-        'filters decoded results and counts each represented case time once across batches',
+        'gives each evaluation its own values, and a tag predicate changes both',
         () =>
             Effect.gen(function* () {
-                const results = Array.from({length: 60}, (_, index) => [
-                    mkResult({
-                        input: index,
-                        result: index,
-                        expected: index,
-                        label: 'TP',
-                        timeMillis: index + 1,
-                        ordering: index,
-                        key: 'first',
-                    }),
-                    mkResult({
-                        input: index,
-                        result: -1,
-                        expected: index,
-                        label: 'FP',
-                        timeMillis: index + 1,
-                        ordering: index,
-                        key: 'second',
-                        resultOrdering: 1,
-                    }),
-                ]).flatMap((results, index) =>
-                    index < 30 ? results.slice(0, 1) : results,
-                );
+                const error: Test.Evaluation<number, number, number, number> = {
+                    schemas: numberValues,
+                    valence: NEGATIVE,
+                    evaluate: (output, expected) =>
+                        Effect.succeed({
+                            result: output,
+                            expected,
+                            label: 'TP',
+                            score: Math.abs(output - expected),
+                        }),
+                    aggregates: [Score.median(), Score.max()],
+                };
+                const suite = {
+                    ...numberSuite,
+                    testCases: [
+                        {input: 1, expected: 1, tags: ['a']},
+                        {input: 2, expected: 3, tags: ['b']},
+                        {input: 3, expected: 3, tags: ['a']},
+                        {input: 4, expected: 8, tags: ['b']},
+                    ],
+                    program: (input: number) => Effect.succeed(input),
+                    evaluations: {answer, error},
+                };
+                const results = yield* Test.all(suite).pipe(Stream.runCollect);
                 const run = yield* saveRun(
                     {name: 'summary', variant: 'A'},
                     results,
-                    numberSchemas,
+                    suite,
                 );
-                const all = yield* Test.summarizeRun({
+                const all = yield* Test.summarizeRun({run, suite});
+                const tagged = yield* Test.summarizeRun({
                     run,
-                    schemas: numberSchemas,
+                    suite,
+                    predicate: result => result.tags.includes('b'),
                 });
-                const filtered = yield* Test.summarizeRun({
-                    run,
-                    schemas: numberSchemas,
-                    predicate: result =>
-                        result.key === 'second' && result.input >= 30,
-                });
-                const empty = yield* Test.summarizeRun({
-                    run,
-                    schemas: numberSchemas,
-                    predicate: () => false,
-                });
-                t.expect([all, filtered, empty]).toEqual([
+                const summary = (
+                    cases: number,
+                    tp: number,
+                    median: number,
+                    max: number,
+                ) => [
                     {
-                        run,
-                        stats: new Stats({
-                            counts: {TP: 60, TN: 0, FP: 30, FN: 0},
-                            total: 90,
-                            testCases: 60,
-                            precision: 2 / 3,
-                            recall: 1,
-                            timeMin: Option.some(1),
-                            timeMax: Option.some(60),
-                            timeMean: Option.some(30.5),
-                            timeMedian: Option.some(30.5),
-                        }),
+                        evaluation: 'answer',
+                        cases,
+                        aggregates: [
+                            {
+                                name: 'count:TP',
+                                valence: POSITIVE,
+                                value: Option.some(tp),
+                            },
+                        ],
                     },
                     {
-                        run,
-                        stats: new Stats({
-                            counts: {TP: 0, TN: 0, FP: 30, FN: 0},
-                            total: 30,
-                            testCases: 30,
-                            precision: 0,
-                            recall: 0,
-                            timeMin: Option.some(31),
-                            timeMax: Option.some(60),
-                            timeMean: Option.some(45.5),
-                            timeMedian: Option.some(45.5),
-                        }),
+                        evaluation: 'error',
+                        cases,
+                        aggregates: [
+                            {
+                                name: 'median',
+                                valence: NEGATIVE,
+                                value: Option.some(median),
+                            },
+                            {
+                                name: 'max',
+                                valence: NEGATIVE,
+                                value: Option.some(max),
+                            },
+                        ],
                     },
-                    {run, stats: Stats.empty()},
+                ];
+                t.expect([view(all), view(tagged)]).toEqual([
+                    summary(4, 2, 0.5, 4),
+                    summary(2, 0, 2.5, 4),
                 ]);
             }).pipe(Effect.provide(TestRepository.TestLayer)),
     );
 
     t.it.effect(
-        'summarizes a completed empty run with absent timing values',
+        'keeps separate state when two evaluations use one aggregate value',
         () =>
             Effect.gen(function* () {
-                const run = yield* saveRun(
-                    {name: 'empty', variant: 'A'},
-                    [],
-                    numberSchemas,
+                const shared = Score.max();
+                const scaled = (
+                    factor: number,
+                ): Test.Evaluation<number, number, number, number> => ({
+                    ...answer,
+                    evaluate: (output, expected) =>
+                        Effect.succeed({
+                            result: output,
+                            expected,
+                            label: 'TP',
+                            score: output * factor,
+                        }),
+                    aggregates: [shared],
+                });
+                const suite = {
+                    ...numberSuite,
+                    testCases: [1, 2, 3].map(n => ({input: n, expected: n})),
+                    program: (input: number) => Effect.succeed(input),
+                    evaluations: {low: scaled(1), high: scaled(10)},
+                };
+                const aggregation = yield* Test.makeRunAggregation(suite);
+                yield* Test.all(suite).pipe(
+                    Stream.runForEach(result =>
+                        Effect.sync(() => aggregation.add(result)),
+                    ),
                 );
-                t.expect(
-                    yield* Test.summarizeRun({run, schemas: numberSchemas}),
-                ).toEqual({run, stats: Stats.empty()});
-                t.expect(
-                    yield* Test.compareRuns({
-                        from: run,
-                        to: run,
-                        schemas: numberSchemas,
+                t.expect(view(aggregation.finish())).toEqual(
+                    [
+                        {evaluation: 'low', max: 3},
+                        {evaluation: 'high', max: 30},
+                    ].map(({evaluation, max}) => ({
+                        evaluation,
+                        cases: 3,
+                        aggregates: [
+                            {
+                                name: 'max',
+                                valence: NEUTRAL,
+                                value: Option.some(max),
+                            },
+                        ],
+                    })),
+                );
+            }),
+    );
+
+    t.it.effect(
+        'gives evaluations without results zero cases in an older run and in an empty run',
+        () =>
+            Effect.gen(function* () {
+                const older = {
+                    ...numberSuite,
+                    testCases: [{input: 1, expected: 1}],
+                    program: (input: number) => Effect.succeed(input),
+                };
+                const suite = {...older, evaluations: {answer, scores}};
+                const olderRun = yield* saveRun(
+                    {name: 'added-evaluation', variant: 'A'},
+                    yield* Test.all(older).pipe(Stream.runCollect),
+                    older,
+                );
+                const emptyRun = yield* saveRun(
+                    {name: 'added-evaluation', variant: 'B'},
+                    [],
+                    suite,
+                );
+                const summaries = yield* Effect.forEach(
+                    [olderRun, emptyRun],
+                    run => Test.summarizeRun({run, suite}),
+                );
+                const noScores = {
+                    evaluation: 'scores',
+                    cases: 0,
+                    aggregates: [
+                        {
+                            name: 'scored',
+                            valence: NEUTRAL,
+                            value: Option.some(0),
+                        },
+                        {
+                            name: 'median',
+                            valence: NEUTRAL,
+                            value: Option.none(),
+                        },
+                    ],
+                };
+                t.expect({
+                    summaries: summaries.map(view),
+                    emptyComparison: yield* Test.compareRuns({
+                        from: emptyRun,
+                        to: emptyRun,
+                        suite,
                     }).pipe(Stream.runCollect),
-                ).toEqual([]);
+                }).toEqual({
+                    summaries: [1, 0].map(cases => [
+                        {
+                            evaluation: 'answer',
+                            cases,
+                            aggregates: [
+                                {
+                                    name: 'count:TP',
+                                    valence: POSITIVE,
+                                    value: Option.some(cases),
+                                },
+                            ],
+                        },
+                        noScores,
+                    ]),
+                    emptyComparison: [],
+                });
             }).pipe(Effect.provide(TestRepository.TestLayer)),
     );
 
@@ -1365,7 +1296,7 @@ t.describe('saved run summaries', () => {
                 const complete = yield* saveRun(
                     {name: 'complete', variant: 'A'},
                     [],
-                    numberSchemas,
+                    numberSuite,
                 );
                 const check = (saved: TestRun) =>
                     Effect.gen(function* () {
@@ -1378,17 +1309,17 @@ t.describe('saved run summaries', () => {
                         });
                         const summary = yield* Test.summarizeRun({
                             run,
-                            schemas: numberSchemas,
+                            suite: numberSuite,
                         }).pipe(Effect.flip);
                         const from = yield* Test.compareRuns({
                             from: run,
                             to: complete,
-                            schemas: numberSchemas,
+                            suite: numberSuite,
                         }).pipe(Stream.runDrain, Effect.flip);
                         const to = yield* Test.compareRuns({
                             from: complete,
                             to: run,
-                            schemas: numberSchemas,
+                            suite: numberSuite,
                         }).pipe(Stream.runDrain, Effect.flip);
                         t.expect([summary, from, to]).toMatchObject(
                             Array.from({length: 3}, () => ({
@@ -1421,218 +1352,3 @@ t.describe('saved run summaries', () => {
             }).pipe(Effect.provide(TestRepository.TestLayer)),
     );
 });
-
-const labelCountScenarios: ReadonlyArray<{
-    selection: 'all' | 'custom' | 'empty';
-    total: number;
-    cases: number;
-    counts: Stats['counts'];
-    precision: number;
-    recall: number;
-}> = [
-    {
-        selection: 'all',
-        total: 540,
-        cases: 60,
-        counts: {
-            TP: 60,
-            TN: 60,
-            FP: 60,
-            FN: 60,
-            total: 60,
-            precision: 60,
-            constructor: 60,
-            ['__proto__']: 60,
-            'failure-timeout': 60,
-        },
-        precision: 0.5,
-        recall: 0.5,
-    },
-    {
-        selection: 'custom',
-        total: 300,
-        cases: 60,
-        counts: {
-            TP: 0,
-            TN: 0,
-            FP: 0,
-            FN: 0,
-            total: 60,
-            precision: 60,
-            constructor: 60,
-            ['__proto__']: 60,
-            'failure-timeout': 60,
-        },
-        precision: 0,
-        recall: 0,
-    },
-    {
-        selection: 'empty',
-        total: 0,
-        cases: 0,
-        counts: {TP: 0, TN: 0, FP: 0, FN: 0},
-        precision: 0,
-        recall: 0,
-    },
-];
-
-t.it.effect.each(labelCountScenarios)(
-    'counts $selection labels across batches without collisions or repeated case timing',
-    scenario =>
-        Effect.gen(function* () {
-            const labels = [
-                'TP',
-                'TN',
-                'FP',
-                'FN',
-                'total',
-                'precision',
-                'constructor',
-                '__proto__',
-                'failure-timeout',
-            ];
-            const results = Array.from({length: 60}, (_, index) =>
-                labels.map((label, resultOrdering) =>
-                    mkResult({
-                        input: index,
-                        expected: index,
-                        result: index,
-                        label,
-                        key: label,
-                        timeMillis: index + 1,
-                        ordering: index,
-                        resultOrdering,
-                    }),
-                ),
-            ).flat();
-            const saved = yield* saveRun(
-                {name: 'all-label-counts', variant: 'A'},
-                results,
-                numberSchemas,
-            );
-            const collected = yield* Stream.fromIterable(results).pipe(
-                Test.runCollectRecord(saved),
-            );
-            const predicate = (result: TestResult) =>
-                scenario.selection === 'all' ||
-                (scenario.selection === 'custom' &&
-                    !['TP', 'TN', 'FP', 'FN'].includes(result.label));
-            const filtered = Test.filterResults(collected, predicate);
-            const summary = yield* Test.summarizeRun({
-                run: saved,
-                schemas: numberSchemas,
-                predicate,
-            });
-            const expected = new Stats({
-                counts: scenario.counts,
-                total: scenario.total,
-                testCases: scenario.cases,
-                precision: scenario.precision,
-                recall: scenario.recall,
-                timeMin: scenario.cases === 0 ? Option.none() : Option.some(1),
-                timeMax: scenario.cases === 0 ? Option.none() : Option.some(60),
-                timeMean:
-                    scenario.cases === 0 ? Option.none() : Option.some(30.5),
-                timeMedian:
-                    scenario.cases === 0 ? Option.none() : Option.some(30.5),
-            });
-            t.expect([filtered.stats, summary.stats]).toEqual([
-                expected,
-                expected,
-            ]);
-        }).pipe(Effect.provide(TestRepository.TestLayer)),
-);
-
-t.it('diffs the union of labels with own-property counts', () => {
-    const before = Object.assign(Stats.empty(), {
-        counts: {TP: 1, ['__proto__']: 2, old: 3},
-    });
-    const after = Object.assign(Stats.empty(), {
-        counts: {TP: 2, constructor: 2, new: 4},
-    });
-    t.expect(
-        Test.diff({
-            testRun: {stats: after},
-            previousTestRun: Option.some({stats: before}),
-        }),
-    ).toEqual({
-        counts: {TP: 1, ['__proto__']: -2, old: -3, constructor: 2, new: 4},
-        precision: 0,
-        recall: 0,
-    });
-});
-
-t.it.effect.each([
-    {before: 'failure-timeout', after: 'failure-timeout', changed: false},
-    {before: 'TP', after: 'failure-timeout', changed: true},
-    {before: 'failure-timeout', after: 'failure-unavailable', changed: true},
-])(
-    'compares $before to $after by label and keeps label changes in result IDs',
-    ({before, after, changed}) =>
-        Effect.gen(function* () {
-            const repository = yield* TestRepository;
-            const save = (label: string, variant: string) =>
-                repository.withTestRun(
-                    {name: 'label-comparison', variant},
-                    run =>
-                        Test.all({
-                            name: 'label-comparison',
-                            schemas: numberSchemas,
-                            testCases: [{input: 1, expected: 1}],
-                            program: (input: number) => Effect.succeed(input),
-                            evaluate: (result, expected) => [
-                                {key: 'answer', result, expected, label},
-                            ],
-                        }).pipe(
-                            Stream.runCollect,
-                            Effect.flatMap(results =>
-                                repository.insertTestResults(
-                                    results,
-                                    run,
-                                    numberSchemas,
-                                ),
-                            ),
-                        ),
-                );
-            const first = yield* save(before, 'A');
-            const second = yield* save(after, 'B');
-            const [from, to] = yield* repository.commitTestRuns([
-                first.run,
-                second.run,
-            ]);
-            const rows = yield* Test.compareRuns({
-                from,
-                to,
-                schemas: numberSchemas,
-            }).pipe(Stream.runCollect);
-            t.expect(
-                rows.map(row =>
-                    row._tag === 'Matched'
-                        ? {
-                              before: row.from.label,
-                              after: row.to.label,
-                              changed: row.changed,
-                              idChanged: row.from.id !== row.to.id,
-                          }
-                        : row._tag,
-                ),
-            ).toEqual([{before, after, changed, idChanged: changed}]);
-            const previous = yield* Test.summarizeRun({
-                run: from,
-                schemas: numberSchemas,
-            });
-            const current = yield* Test.summarizeRun({
-                run: to,
-                schemas: numberSchemas,
-            });
-            const delta = Test.diff({
-                testRun: current,
-                previousTestRun: Option.some(previous),
-            });
-            t.expect(delta.counts).toEqual(
-                changed
-                    ? {...Stats.empty().counts, [before]: -1, [after]: 1}
-                    : {...Stats.empty().counts, [before]: 0},
-            );
-        }).pipe(Effect.provide(TestRepository.TestLayer)),
-);

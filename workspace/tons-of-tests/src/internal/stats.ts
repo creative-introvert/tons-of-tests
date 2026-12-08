@@ -1,272 +1,228 @@
 import colors from 'ansi-colors';
 import {Option} from 'effect';
 
-import type {Stats} from '../Classify.js';
 import type {DisplayConfig} from '../DisplayConfig.js';
-import type {StatsColumn, StatsColumnNames, StatsContext} from '../Show.js';
-import type {TestRunResults} from '../Test.js';
-import type {TestRun} from '../Test.repository.js';
-import {showBorder, showHeader, showRow, showTitle} from './common.js';
-import {count} from './Classify.js';
+import type {RunSummary} from '../Show.js';
+import type {EvaluationSummary} from '../Test.js';
 import {
-    countHeader,
-    countLabels,
-    makeDefault,
-    showCount,
-} from './DisplayConfig.js';
+    colorChange,
+    showBorder,
+    showHeader,
+    showRow,
+    showTitle,
+} from './common.js';
+import {makeDefault} from './DisplayConfig.js';
 
-const columns: StatsColumn[] = [
-    {
-        name: 'testCases',
-        label: 'cases',
-        make: ({stats}: StatsContext) => [stats.testCases.toString()],
-    },
-    {
-        name: 'total',
-        label: 'results',
-        make: ({stats}: StatsContext) => [stats.total.toString()],
-    },
-    {
-        name: 'precision',
-        label: 'precision',
-        make: ({stats}: StatsContext) => [stats.precision.toFixed(2)],
-    },
-    {
-        name: 'recall',
-        label: 'recall',
-        make: ({stats}: StatsContext) => [stats.recall.toFixed(2)],
-    },
-    {
-        name: 'timeMin',
-        label: 'timeMin',
-        make: ({stats}: StatsContext) => [
-            stats.timeMin.pipe(
-                Option.match({
-                    onSome: n => `${n.toFixed(2)}ms`,
-                    onNone: () => '-',
-                }),
-            ),
-        ],
-    },
-    {
-        name: 'timeMax',
-        label: 'timeMax',
-        make: ({stats}: StatsContext) => [
-            stats.timeMax.pipe(
-                Option.match({
-                    onSome: n => `${n.toFixed(2)}ms`,
-                    onNone: () => '-',
-                }),
-            ),
-        ],
-    },
-    {
-        name: 'timeMean',
-        label: 'timeMean',
-        make: ({stats}: StatsContext) => [
-            stats.timeMean.pipe(
-                Option.match({
-                    onSome: n => `${n.toFixed(2)}ms`,
-                    onNone: () => '-',
-                }),
-            ),
-        ],
-    },
-    {
-        name: 'timeMedian',
-        label: 'timeMedian',
-        make: ({stats}: StatsContext) => [
-            stats.timeMedian.pipe(
-                Option.match({
-                    onSome: n => `${n.toFixed(2)}ms`,
-                    onNone: () => '-',
-                }),
-            ),
-        ],
-    },
-];
-
-export const showStats = <I, O, T>({
-    testRun,
-    previousStats,
-    displayConfig,
-    selectColumns,
-}: {
-    testRun: Pick<TestRunResults<I, O, T>, 'stats'> &
-        Partial<Pick<TestRunResults<I, O, T>, 'statsByKey'>>;
-    /** Include labels from the other side of a comparison, showing absent counts as zero. */
-    previousStats?: Stats | undefined;
-    displayConfig?: Partial<DisplayConfig> | undefined;
-    selectColumns?: StatsColumnNames[];
-}): string => {
+const showTable = (
+    displayConfig: Partial<DisplayConfig> | undefined,
+    title: string,
+    labels: ReadonlyArray<string>,
+    rows: ReadonlyArray<ReadonlyArray<string>>,
+): string => {
     const cfg = {...makeDefault(), ...displayConfig};
-    const groups = testRun.statsByKey;
-    const showKeys = groups !== undefined;
-
-    const selected: StatsColumnNames[] = selectColumns ?? [
-        'testCases',
-        'total',
-        ...countLabels([
-            testRun.stats.counts,
-            ...(previousStats === undefined ? [] : [previousStats.counts]),
-        ]).map((label): StatsColumnNames => `count:${label}`),
-        'precision',
-        'recall',
-        'timeMean',
-        'timeMedian',
-    ];
-    const metricHeaders = columns
-        .filter(column => selected.includes(column.name))
-        .map(column => column.label);
-    if (showKeys) metricHeaders.push('key');
-    const _columns = selected.flatMap((name): StatsColumn[] => {
-        if (name.startsWith('count:')) {
-            const label = name.slice(6);
-            return [
-                {
-                    name,
-                    label: countHeader(label, metricHeaders),
-                    make: ({stats}) => [
-                        showCount(cfg, label, count(stats.counts, label)),
-                    ],
-                },
-            ];
-        }
-        return columns.filter(column => column.name === name);
-    });
-    if (_columns.length === 0) return '';
-
-    const makeRow = (key: string, stats: Stats) => {
-        const row: [string, string[]][] = _columns.map(({label, make}) => [
-            label,
-            make({stats}),
-        ]);
-        if (showKeys) row.unshift(['key', [key]]);
-        return row;
-    };
-    const rows = Array.from(groups ?? [], ([key, stats]) =>
-        makeRow(JSON.stringify(key).slice(1, -1), stats),
-    );
-    const total = makeRow('Total', testRun.stats);
-    const headers = total.map(([label]) => ({label}));
-    const widths = total.map(([label, [value]], index) =>
+    const widths = labels.map((label, index) =>
         rows.reduce(
-            (width, row) =>
-                Math.max(width, colors.unstyle(row[index][1][0]).length),
-            Math.max(label.length, colors.unstyle(value).length),
+            (width, row) => Math.max(width, colors.unstyle(row[index]).length),
+            label.length,
         ),
     );
-    const separator = showBorder(cfg, widths, 'middle');
     return (
-        showTitle(cfg, widths, colors.bold('STATS')) +
-        showHeader(cfg, widths, headers) +
-        separator +
-        rows.map(row => showRow(cfg, row, widths, 1)).join('') +
-        (rows.length > 0 ? separator : '') +
-        showRow(cfg, total, widths, 1) +
+        showTitle(cfg, widths, colors.bold(title)) +
+        showHeader(
+            cfg,
+            widths,
+            labels.map(label => ({label})),
+        ) +
+        showBorder(cfg, widths, 'middle') +
+        rows
+            .map(row =>
+                showRow(
+                    cfg,
+                    row.map((value, index) => [labels[index], [value]]),
+                    widths,
+                    1,
+                ),
+            )
+            .join('') +
         showBorder(cfg, widths, 'bottom')
     );
 };
 
-/** Missing baselines have no metrics; completed empty runs have zero counts. */
+/**
+ * Aggregate names by first appearance: evaluations in declared order, and each
+ * evaluation's aggregates in declared order.
+ */
+const aggregateNames = (
+    summaries: ReadonlyArray<EvaluationSummary>,
+): string[] => [
+    ...new Set(
+        summaries.flatMap(summary =>
+            summary.aggregates.map(aggregate => aggregate.name),
+        ),
+    ),
+];
+
+/** Empty when the evaluation has no aggregate of that name, `-` for `None`. */
+const aggregateCells = (
+    names: ReadonlyArray<string>,
+    summary: EvaluationSummary,
+): string[] =>
+    names.map(name => {
+        const aggregate = summary.aggregates.find(
+            aggregate => aggregate.name === name,
+        );
+        return aggregate === undefined
+            ? ''
+            : Option.match(aggregate.value, {
+                  onNone: () => '-',
+                  onSome: aggregate.format,
+              });
+    });
+
+/** One row per evaluation of one run. */
+export const showStats = ({
+    summaries,
+    displayConfig,
+}: {
+    summaries: ReadonlyArray<EvaluationSummary>;
+    displayConfig?: Partial<DisplayConfig> | undefined;
+}): string => {
+    const names = aggregateNames(summaries);
+    return showTable(
+        displayConfig,
+        'STATS',
+        ['evaluation', 'cases', ...names],
+        summaries.map(summary => [
+            summary.evaluation,
+            String(summary.cases),
+            ...aggregateCells(names, summary),
+        ]),
+    );
+};
+
+/** One row per evaluation per run. A variant without a baseline gets one row of `-`. */
 export const showRunSummaries = ({
     summaries,
     displayConfig,
 }: {
-    summaries: ReadonlyArray<{
-        name: string;
-        variant: string;
-        run: Option.Option<TestRun>;
-        stats: Option.Option<Stats>;
-        retired: boolean;
-        source: 'fresh' | 'cache' | 'snapshot';
-    }>;
+    summaries: ReadonlyArray<RunSummary>;
+    displayConfig?: Partial<DisplayConfig> | undefined;
+}): string => {
+    const names = aggregateNames(
+        summaries.flatMap(({summary}) =>
+            Option.isSome(summary) ? summary.value.evaluations : [],
+        ),
+    );
+    return showTable(
+        displayConfig,
+        'RUN STATISTICS',
+        [
+            'suite',
+            'variant',
+            'run',
+            'source',
+            'status',
+            'evaluation',
+            'cases',
+            ...names,
+        ],
+        summaries.flatMap(({name, variant, source, retired, summary}) => {
+            const status = [
+                ...(retired ? ['retired'] : []),
+                ...(Option.isNone(summary) ? ['no baseline'] : []),
+            ].join(', ');
+            if (Option.isNone(summary)) {
+                return [
+                    [
+                        name,
+                        variant,
+                        '-',
+                        source,
+                        status,
+                        '-',
+                        '-',
+                        ...names.map(() => '-'),
+                    ],
+                ];
+            }
+            const {run, evaluations} = summary.value;
+            return evaluations.map(evaluation => [
+                name,
+                variant,
+                run.store === 'snapshot' ? `run:${run.id}` : '-',
+                source,
+                status,
+                evaluation.evaluation,
+                String(evaluation.cases),
+                ...aggregateCells(names, evaluation),
+            ]);
+        }),
+    );
+};
+
+/**
+ * One row per aggregate of each evaluation in `after`. `Δ` is `after - before`,
+ * colored by the aggregate's valence. A missing side shows `-`, and so does `Δ`.
+ */
+export const showDiffStats = ({
+    before,
+    after,
+    displayConfig,
+}: {
+    before: Option.Option<ReadonlyArray<EvaluationSummary>>;
+    after: ReadonlyArray<EvaluationSummary>;
     displayConfig?: Partial<DisplayConfig> | undefined;
 }): string => {
     const cfg = {...makeDefault(), ...displayConfig};
-    const categories = countLabels(
-        summaries.flatMap(summary =>
-            Option.isSome(summary.stats) ? [summary.stats.value.counts] : [],
-        ),
-    );
-    const metricHeaders = [
-        'suite',
-        'variant',
-        'run',
-        'source',
-        'status',
-        'cases',
-        'results',
-        'precision',
-        'recall',
-        'mean time',
-    ];
-    const labels = [
-        'suite',
-        'variant',
-        'run',
-        'source',
-        'status',
-        'cases',
-        'results',
-        ...categories.map(label => countHeader(label, metricHeaders)),
-        'precision',
-        'recall',
-        'mean time',
-    ];
-    const rows = summaries.map(summary => {
-        const stats = Option.getOrUndefined(summary.stats);
-        const fields = [
-            summary.name,
-            summary.variant,
-            Option.match(summary.run, {
-                onNone: () => '-',
-                onSome: run =>
-                    run.store === 'snapshot' ? `run:${run.id}` : '-',
-            }),
-            summary.source,
-            [
-                ...(summary.retired ? ['retired'] : []),
-                ...(Option.isNone(summary.run) ? ['no baseline'] : []),
-            ].join(', '),
-            stats === undefined ? '-' : String(stats.testCases),
-            stats === undefined ? '-' : String(stats.total),
-            ...categories.map(label =>
-                stats === undefined
-                    ? '-'
-                    : showCount(cfg, label, count(stats.counts, label)),
-            ),
-            stats === undefined ? '-' : stats.precision.toFixed(2),
-            stats === undefined ? '-' : stats.recall.toFixed(2),
-            stats === undefined
-                ? '-'
-                : Option.match(stats.timeMean, {
-                      onNone: () => '-',
-                      onSome: time => `${time.toFixed(2)}ms`,
-                  }),
-        ];
-        return fields.map((field, index): [string, string[]] => [
-            labels[index],
-            [field],
-        ]);
-    });
-    const widths = labels.map((label, index) =>
-        rows.reduce(
-            (width, row) =>
-                Math.max(width, colors.unstyle(row[index][1][0]).length),
-            label.length,
-        ),
-    );
-    const header = showHeader(
-        cfg,
-        widths,
-        labels.map(label => ({label})),
-    );
-    return (
-        showTitle(cfg, widths, colors.bold('RUN STATISTICS')) +
-        header +
-        showBorder(cfg, widths, 'middle') +
-        rows.map(row => showRow(cfg, row, widths, 1)).join('') +
-        showBorder(cfg, widths, 'bottom')
+    return showTable(
+        displayConfig,
+        'DIFF',
+        ['evaluation', 'aggregate', 'before', 'after', 'Δ'],
+        after.flatMap(summary => {
+            const previous = Option.flatMap(before, summaries =>
+                Option.fromNullishOr(
+                    summaries.find(
+                        ({evaluation}) => evaluation === summary.evaluation,
+                    ),
+                ),
+            );
+            return summary.aggregates.map(aggregate => {
+                const beforeValue = Option.flatMap(previous, ({aggregates}) =>
+                    Option.flatMap(
+                        Option.fromNullishOr(
+                            aggregates.find(
+                                ({name}) => name === aggregate.name,
+                            ),
+                        ),
+                        ({value}) => value,
+                    ),
+                );
+                const show = Option.match({
+                    onNone: () => '-',
+                    onSome: aggregate.format,
+                });
+                const delta = Option.zipWith(
+                    aggregate.value,
+                    beforeValue,
+                    (a, b) => a - b,
+                );
+                return [
+                    summary.evaluation,
+                    aggregate.name,
+                    show(beforeValue),
+                    show(aggregate.value),
+                    Option.match(delta, {
+                        onNone: () => '-',
+                        onSome: delta =>
+                            colorChange(
+                                cfg,
+                                delta,
+                                aggregate.valence,
+                                aggregate.format(delta),
+                            ),
+                    }),
+                ];
+            });
+        }),
     );
 };

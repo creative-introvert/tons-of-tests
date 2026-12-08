@@ -104,5 +104,18 @@ export const showRow = (
     return cfg.colorize ? s : colors.unstyle(s);
 };
 
-export const colorPositive = (n: number) =>
-    n < 0 ? colors.red : n > 0 ? colors.green : (text: string) => text;
+/** Whole numbers as they are, other numbers with two decimals. */
+export const formatNumber = (n: number): string =>
+    Number.isInteger(n) ? String(n) : n.toFixed(2);
+
+/** Green when a change is better, red when it is worse, else uncolored. */
+export const colorChange = (
+    cfg: Pick<DisplayConfig, 'colorize'>,
+    delta: number,
+    valence: number,
+    text: string,
+): string => {
+    const direction = Math.sign(delta) * valence;
+    if (!cfg.colorize || direction === 0) return text;
+    return direction > 0 ? colors.green(text) : colors.red(text);
+};

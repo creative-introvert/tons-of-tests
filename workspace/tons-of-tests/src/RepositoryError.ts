@@ -60,11 +60,27 @@ export class RepositoryPathConflict extends Schema.TaggedError<
     cachePath: Schema.String,
 }) {}
 
+/** A stored result belongs to an evaluation the suite no longer defines. */
+export class TestEvaluationNotFound extends Schema.TaggedError<
+    TestEvaluationNotFound,
+    {readonly brand: unique symbol}
+>()('TestEvaluationNotFound', {
+    testSuiteName: Schema.String,
+    evaluation: Schema.String,
+    store: Schema.Literals(['cache', 'snapshot']),
+    testRunId: Schema.Int,
+}) {
+    override get message() {
+        return `${this.testSuiteName}: ${this.store} run ${this.testRunId} has results of evaluation ${JSON.stringify(this.evaluation)}, which the suite no longer defines.`;
+    }
+}
+
 export type RepositoryError =
     | SqlError
     | PlatformError
     | Schema.SchemaError
     | TestValueError
+    | TestEvaluationNotFound
     | TestRunNotCreated
     | TestRunIncomplete
     | TestRunNotFound

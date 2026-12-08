@@ -15,7 +15,6 @@ import {
     Stdio,
     Stream,
 } from 'effect';
-import {SqlClient} from 'effect/sql';
 
 import {prepareReport} from './test-run.js';
 import {effectNoDeps} from './index.js';
@@ -23,9 +22,53 @@ import type {ResultFilters} from './common.js';
 
 const numberSchemas = {
     testCase: {input: Schema.Finite, expected: Schema.Finite},
-    evaluation: {result: Schema.Finite, expected: Schema.Finite},
 };
+/** An evaluation of the whole value that counts `TP` and `FP` results. */
+const evaluation = <A>(
+    schema: Schema.Codec<A, unknown>,
+    label: (output: A, expected: A) => string = (output, expected) =>
+        Schema.toEquivalence(schema)(output, expected) ? 'TP' : 'FP',
+) => ({
+    schemas: {result: schema, expected: schema},
+    evaluate: (output: A, expected: A) =>
+        Effect.succeed({
+            result: output,
+            expected,
+            label: label(output, expected),
+        }),
+    aggregates: [
+        PT.Label.count({label: 'TP'}),
+        PT.Label.count({label: 'FP'}),
+    ] as const,
+});
+const evaluations = {result: evaluation(Schema.Finite)};
 const ReportInput = Schema.Struct({id: Schema.Int, note: Schema.String});
+
+/** Summaries as plain values; `format` functions don't compare by value. */
+const view = (summaries: ReadonlyArray<PT.Test.EvaluationSummary>) =>
+    summaries.map(({evaluation, cases, aggregates}) => ({
+        evaluation,
+        cases,
+        aggregates: Object.fromEntries(
+            aggregates.map(({name, value}) => [
+                name,
+                Option.getOrUndefined(value),
+            ]),
+        ),
+    }));
+
+/** Text of a table's rows, split into trimmed cells, without colors. */
+const tableRows = (text: string) =>
+    colors
+        .unstyle(text)
+        .split('\n')
+        .filter(line => line.startsWith('│'))
+        .map(line =>
+            line
+                .split('│')
+                .slice(1, -1)
+                .map(cell => cell.trim()),
+        );
 
 const services = Layer.merge(
     PT.TestRepository.TestRepository.TestLayer,
@@ -52,10 +95,8 @@ it.effect(
                 dbPath: ':memory:',
                 testSuite: {
                     name: 'rich-report',
-                    schemas: {
-                        testCase: {input: Value, expected: Value},
-                        evaluation: {result: Value, expected: Value},
-                    },
+                    schemas: {testCase: {input: Value, expected: Value}},
+                    evaluations: {value: evaluation(Value)},
                     testCases: [{input, expected: input}],
                     program: (value: typeof Value.Type) =>
                         Effect.sync(() => {
@@ -91,26 +132,36 @@ it.effect(
                 config,
                 cached: true,
             });
+            const counts = (TP: number, FP: number) => [
+                {
+                    evaluation: 'value',
+                    cases: 1,
+                    aggregates: {'count:TP': TP, 'count:FP': FP},
+                },
+            ];
+            const output = (yield* fresh.chunks.pipe(Stream.runCollect)).join(
+                '',
+            );
             expect({
                 calls,
-                passing: first.stats.counts.TP,
+                passing: view(first.after),
                 unchanged: unchanged.count,
-                changed: [fresh.count, fresh.stats.counts.FP],
-                cachedStats: cached.stats,
-                cachedOutput: yield* cached.chunks.pipe(Stream.runCollect),
+                changed: [fresh.count, view(fresh.after)],
+                cachedAfter: view(cached.after),
+                cachedOutput: (yield* cached.chunks.pipe(
+                    Stream.runCollect,
+                )).join(''),
             }).toEqual({
                 calls: 3,
-                passing: 1,
+                passing: counts(1, 0),
                 unchanged: 0,
-                changed: [1, 1],
-                cachedStats: fresh.stats,
-                cachedOutput: yield* fresh.chunks.pipe(Stream.runCollect),
+                changed: [1, counts(0, 1)],
+                cachedAfter: counts(0, 1),
+                cachedOutput: output,
             });
-            const run = cached.run;
-            const testRun = yield* repository
-                .getTestResultsStream(run, config.testSuite.schemas)
-                .pipe(PT.Test.runCollectRecord(run));
-            const result = testRun.testResultsByKey[testRun.testResultKeys[0]];
+            const [result] = yield* repository
+                .getTestResultsStream(cached.run, config.testSuite)
+                .pipe(Stream.runCollect);
             expect({
                 input: result.input,
                 result: result.result,
@@ -120,13 +171,8 @@ it.effect(
                 result: {...input, amount: input.amount + 1n},
                 expected: input,
             });
-            const table = yield* PT.Show.summarize({
-                testRun,
-                schemas: config.testSuite.schemas,
-                selectColumns: ['input', 'result', 'expected'],
-            });
-            expect(table).toContain('"9007199254740994"');
-            expect(table).toContain('2026-01-01T00:00:00.000Z');
+            expect(output).toContain('"9007199254740994"');
+            expect(output).toContain('2026-01-01T00:00:00.000Z');
         }).pipe(Effect.scoped, Effect.provide(services)),
 );
 
@@ -136,10 +182,11 @@ it.effect.each([
     {mode: 'diff' as const, filtered: false},
     {mode: 'diff' as const, filtered: true},
 ])(
-    '$mode renders the selected rows and computes exact statistics across batches (filtered=$filtered)',
+    '$mode renders the selected rows and computes exact aggregates across batches (filtered=$filtered)',
     ({mode, filtered}) =>
         Effect.gen(function* () {
             const repository = yield* PT.TestRepository.TestRepository;
+            const names = ['budget', 'need', 'timeline'] as const;
             const config = {
                 dbPath: ':memory:',
                 displayConfig: {columnPadding: 3},
@@ -147,7 +194,11 @@ it.effect.each([
                     name: 'report',
                     schemas: {
                         testCase: {input: ReportInput, expected: Schema.Finite},
-                        evaluation: numberSchemas.evaluation,
+                    },
+                    evaluations: {
+                        budget: evaluation(Schema.Finite),
+                        need: evaluation(Schema.Finite),
+                        timeline: evaluation(Schema.Finite),
                     },
                     testCases: [],
                     program: (input: typeof ReportInput.Type) =>
@@ -158,10 +209,9 @@ it.effect.each([
                 changed: boolean,
             ): PT.Test.TestResult<typeof ReportInput.Type, number, number>[] =>
                 Array.from({length: 103}, (_, ordering) =>
-                    ['budget', 'need', 'timeline'].map(
+                    names.map(
                         (
-                            key,
-                            resultOrdering,
+                            evaluation,
                         ): PT.Test.TestResult<
                             typeof ReportInput.Type,
                             number,
@@ -170,13 +220,12 @@ it.effect.each([
                             const isChanged =
                                 changed &&
                                 ordering % 3 === 0 &&
-                                key !== 'timeline';
+                                evaluation !== 'timeline';
                             return {
-                                id: `${ordering}:${key}:${isChanged}`,
+                                id: `${ordering}:${evaluation}:${isChanged}`,
                                 hashTestCase: `case-${ordering}`,
-                                key,
+                                evaluation,
                                 ordering,
-                                resultOrdering,
                                 input: {
                                     id: ordering,
                                     note: 'first line\nsecond line 日本語',
@@ -188,7 +237,6 @@ it.effect.each([
                                     ordering % 2 === 0
                                         ? ['included', 'a,b']
                                         : [],
-                                timeMillis: ordering + (changed ? 1.5 : 0.5),
                             };
                         },
                     ),
@@ -199,46 +247,55 @@ it.effect.each([
                     repository.insertTestResults(
                         makeResults(false),
                         run,
-                        config.testSuite.schemas,
+                        config.testSuite,
                     ),
             );
             const [previous] = yield* repository.commitTestRuns([
                 previousAttempt,
             ]);
-            const {run: current} = yield* repository.withTestRun(
+            yield* repository.withTestRun(
                 {name: 'report', variant: 'default'},
                 run =>
                     repository.insertTestResults(
                         makeResults(true),
                         run,
-                        config.testSuite.schemas,
+                        config.testSuite,
                     ),
             );
             const filters: ResultFilters = filtered
                 ? {
-                      keys: Option.some(['budget', 'timeline']),
+                      evaluations: Option.some(['budget', 'timeline']),
                       orTags: Option.some(['included']),
                   }
                 : {};
+            const aggregated = (row: PT.Test.TestResult) =>
+                !filtered ||
+                (row.ordering % 2 === 0 && row.evaluation !== 'need');
+            const summaries = (rows: ReadonlyArray<PT.Test.TestResult>) =>
+                names
+                    .filter(name => !filtered || name !== 'need')
+                    .map(name => {
+                        const selected = rows.filter(
+                            row => row.evaluation === name && aggregated(row),
+                        );
+                        return {
+                            evaluation: name,
+                            cases: selected.length,
+                            aggregates: {
+                                'count:TP': selected.filter(
+                                    row => row.label === 'TP',
+                                ).length,
+                                'count:FP': selected.filter(
+                                    row => row.label === 'FP',
+                                ).length,
+                            },
+                        };
+                    });
             const visible = makeResults(true).filter(
                 row =>
-                    (!filtered ||
-                        (row.ordering % 2 === 0 && row.key !== 'need')) &&
+                    aggregated(row) &&
                     (mode === 'summarize' || row.label === 'FP'),
             );
-            const visibleKeys = new Set(visible.map(PT.Test.resultKey));
-            const expected = {
-                testRun: yield* Stream.fromIterable(visible).pipe(
-                    PT.Test.runCollectRecord(current),
-                ),
-                previousTestRun: Option.some(
-                    yield* Stream.fromIterable(
-                        makeResults(false).filter(row =>
-                            visibleKeys.has(PT.Test.resultKey(row)),
-                        ),
-                    ).pipe(PT.Test.runCollectRecord(previous)),
-                ),
-            };
             const report = yield* prepareReport({
                 mode,
                 config,
@@ -253,15 +310,14 @@ it.effect.each([
             );
             expect({
                 count: report.count,
-                stats: report.stats,
-                previousStats:
-                    mode === 'diff' ? report.previousStats : Option.none(),
+                after: view(report.after),
+                before: Option.map(report.before, view),
             }).toEqual({
-                count: expected.testRun.testResultKeys.length,
-                stats: expected.testRun.stats,
-                previousStats:
+                count: visible.length,
+                after: summaries(makeResults(true)),
+                before:
                     mode === 'diff'
-                        ? Option.map(expected.previousTestRun, run => run.stats)
+                        ? Option.some(summaries(makeResults(false)))
                         : Option.none(),
             });
             expect(output).toContain('first line');
@@ -292,8 +348,8 @@ it.effect('fresh and cached reports use both directions of custom codecs', () =>
                 program: (input: number) => Effect.succeed(input),
                 schemas: {
                     testCase: {input: Schema.Finite, expected: Value},
-                    evaluation: {result: Value, expected: Value},
                 },
+                evaluations: {value: evaluation(Value)},
             },
         };
         const report = yield* prepareReport({
@@ -301,39 +357,32 @@ it.effect('fresh and cached reports use both directions of custom codecs', () =>
             config,
             cached: false,
         });
-        expect({count: report.count, passing: report.stats.counts.TP}).toEqual({
-            count: 1,
-            passing: 1,
-        });
         const output = yield* report.chunks.pipe(
             Stream.runFold(
                 () => '',
                 (text, chunk) => text + chunk,
             ),
         );
-        const expected = yield* PT.Test.all(config.testSuite).pipe(
-            PT.Test.runCollectRecord({
-                id: 0,
-                name: config.testSuite.name,
-                variant: 'default',
-                state: 'Complete',
-                store: 'cache',
-            }),
-        );
-        expect(output).toBe(
-            yield* PT.Show.summarize({
-                testRun: expected,
-                schemas: config.testSuite.schemas,
-            }),
-        );
         const cached = yield* prepareReport({
             mode: 'summarize',
             config,
             cached: true,
         });
-        expect((yield* cached.chunks.pipe(Stream.runCollect)).join('')).toBe(
-            output,
-        );
+        const [, header, row] = tableRows(output);
+        expect({
+            count: report.count,
+            passing: view(report.after)[0].aggregates['count:TP'],
+            // Rows show encoded values: the input as is, the expected value minus 1.
+            cells: Object.fromEntries(
+                header.map((label, index) => [label, row[index]]),
+            ),
+            cached: (yield* cached.chunks.pipe(Stream.runCollect)).join(''),
+        }).toMatchObject({
+            count: 1,
+            passing: 1,
+            cells: {input: '42', expected: '41'},
+            cached: output,
+        });
     }).pipe(Effect.scoped, Effect.provide(services)),
 );
 
@@ -351,6 +400,7 @@ it.effect(
                 testSuite: {
                     name: 'duplicate-report',
                     schemas: numberSchemas,
+                    evaluations,
                     testCases: Stream.fromIterable([...cases, ...cases]),
                     program: (input: number) =>
                         Effect.sync(() => {
@@ -372,104 +422,94 @@ it.effect(
             expect({
                 calls,
                 counts: [first.count, cached.count],
-                cases: [first.stats.testCases, cached.stats.testCases],
+                cases: [first.after[0].cases, cached.after[0].cases],
             }).toEqual({calls: 120, counts: [120, 120], cases: [120, 120]});
         }).pipe(Effect.scoped, Effect.provide(services)),
 );
 
-it.effect(
-    'failed reports remove their temporary file and statistics tables',
-    () =>
-        Effect.gen(function* () {
-            const fs = yield* FileSystem.FileSystem;
-            const sql = yield* SqlClient.SqlClient;
-            const files: string[] = [];
-            const failure = PlatformError.systemError({
-                _tag: 'Unknown',
-                module: 'FileSystem',
-                method: 'makeTempFileScoped',
-            });
-            const config = {
-                dbPath: ':memory:',
-                testSuite: {
-                    name: 'report-cleanup',
-                    schemas: numberSchemas,
-                    testCases: Array.from({length: 60}, (_, input) => ({
-                        input,
-                        expected: input,
-                    })),
-                    program: (input: number) => Effect.succeed(input),
-                },
-            };
-            const error = yield* effectNoDeps(config, [
-                'node',
-                'suite',
-                'summarize',
-            ]).pipe(
-                Effect.provideService(FileSystem.FileSystem, {
-                    ...fs,
-                    makeTempFileScoped: options =>
-                        fs.makeTempFileScoped(options).pipe(
-                            Effect.tap(path =>
-                                Effect.sync(() => {
-                                    files.push(path);
-                                }),
-                            ),
-                            Effect.andThen(Effect.fail(failure)),
+it.effect('failed reports remove their temporary file', () =>
+    Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const files: string[] = [];
+        const failure = PlatformError.systemError({
+            _tag: 'Unknown',
+            module: 'FileSystem',
+            method: 'makeTempFileScoped',
+        });
+        const config = {
+            dbPath: ':memory:',
+            testSuite: {
+                name: 'report-cleanup',
+                schemas: numberSchemas,
+                evaluations,
+                testCases: Array.from({length: 60}, (_, input) => ({
+                    input,
+                    expected: input,
+                })),
+                program: (input: number) => Effect.succeed(input),
+            },
+        };
+        const error = yield* effectNoDeps(config, [
+            'node',
+            'suite',
+            'summarize',
+        ]).pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+                ...fs,
+                makeTempFileScoped: options =>
+                    fs.makeTempFileScoped(options).pipe(
+                        Effect.tap(path =>
+                            Effect.sync(() => {
+                                files.push(path);
+                            }),
                         ),
-                }),
-                Effect.scoped,
-                Effect.flip,
-            );
-            const saved = Option.getOrThrow(
-                yield* (yield* PT.TestRepository
-                    .TestRepository).getLatestTestRun({
-                    name: 'report-cleanup',
-                    variant: 'default',
-                }),
-            );
-            expect({
-                error,
-                createdFiles: files.length,
-                filesStillPresent: yield* Effect.forEach(files, path =>
-                    fs.exists(path),
-                ),
-                tables: yield* sql`SELECT name FROM sqlite_temp_master WHERE type = 'table' AND name LIKE 'tots_stats_%';`,
-                state: saved.state,
-            }).toEqual({
-                error: failure,
-                createdFiles: 1,
-                filesStillPresent: [false],
-                tables: [],
-                state: 'Complete',
-            });
-        }).pipe(Effect.provide(services)),
+                        Effect.andThen(Effect.fail(failure)),
+                    ),
+            }),
+            Effect.provide(Stdio.layerTest({})),
+            Effect.scoped,
+            Effect.flip,
+        );
+        const saved = Option.getOrThrow(
+            yield* (yield* PT.TestRepository.TestRepository).getLatestTestRun({
+                name: 'report-cleanup',
+                variant: 'default',
+            }),
+        );
+        expect({
+            error,
+            createdFiles: files.length,
+            filesStillPresent: yield* Effect.forEach(files, path =>
+                fs.exists(path),
+            ),
+            state: saved.state,
+        }).toEqual({
+            error: failure,
+            createdFiles: 1,
+            filesStillPresent: [false],
+            state: 'Complete',
+        });
+    }).pipe(Effect.provide(services)),
 );
 
 it.effect.each([
     {
         labels: 'TP,failure-timeout',
-        visible: ['row-1', 'row-2'],
-        absent: ['row-3'],
-        counts: {TP: '1', 'failure-timeout': '1'},
-        total: '2',
+        visible: ['TP', 'failure-timeout'],
+        absent: ['inconclusive'],
     },
     {
         labels: 'failure-timeout',
-        visible: ['row-2'],
-        absent: ['row-1', 'row-3'],
-        counts: {TP: '0', 'failure-timeout': '1'},
-        total: '1',
+        visible: ['failure-timeout'],
+        absent: ['TP', 'inconclusive'],
     },
     {
         labels: 'not-recorded',
         visible: [],
-        absent: ['row-1', 'row-2', 'row-3'],
-        counts: {TP: '0'},
-        total: '0',
+        absent: ['TP', 'failure-timeout', 'inconclusive'],
     },
 ])(
-    'CLI filters $labels and recalculates statistics while keeping the whole cache',
+    'CLI filters rows by $labels while aggregates and the cache keep every result',
     scenario =>
         Effect.gen(function* () {
             let calls = 0;
@@ -488,20 +528,21 @@ it.effect.each([
                             calls++;
                             return input;
                         }),
-                    evaluate: (result: number, expected: number) =>
-                        [
-                            {
-                                key: `row-${result}`,
-                                result,
-                                expected,
-                                label:
-                                    result === 1
-                                        ? 'TP'
-                                        : result === 2
-                                          ? 'failure-timeout'
-                                          : 'inconclusive',
-                            },
-                        ] as const,
+                    evaluations: {
+                        answer: {
+                            ...evaluation(Schema.Finite, output =>
+                                output === 1
+                                    ? 'TP'
+                                    : output === 2
+                                      ? 'failure-timeout'
+                                      : 'inconclusive',
+                            ),
+                            aggregates: [
+                                PT.Label.count({label: 'TP'}),
+                                PT.Label.count({label: 'failure-timeout'}),
+                            ] as const,
+                        },
+                    },
                 },
             };
             const output: string[] = [];
@@ -536,31 +577,12 @@ it.effect.each([
                 ),
             );
             const text = output.join('\n');
-            expect(text).toBe(colors.unstyle(text));
-            for (const key of scenario.visible) expect(text).toContain(key);
-            for (const key of scenario.absent) expect(text).not.toContain(key);
-            const statsRows = text
-                .split('STATS')[1]
-                .split('\n')
-                .filter(line => line.startsWith('│'))
-                .map(line =>
-                    line
-                        .split('│')
-                        .slice(1, -1)
-                        .map(cell => cell.trim()),
-                );
-            expect(
-                Object.fromEntries(
-                    statsRows[0].map((header, index) => [
-                        header,
-                        statsRows[1][index],
-                    ]),
-                ),
-            ).toMatchObject({
-                cases: scenario.total,
-                results: scenario.total,
-                ...scenario.counts,
-            });
+            const [rows, stats] = text.split('STATS');
+            // Result rows start with their number, for example `1/2`.
+            const labels = tableRows(rows)
+                .filter(row => /^\d+\/\d+$/.test(row[0]))
+                .map(row => row[6]);
+            const [header, values] = tableRows(stats);
             const repository = yield* PT.TestRepository.TestRepository;
             const saved = Option.getOrThrow(
                 yield* repository.getLatestTestRun({
@@ -569,13 +591,28 @@ it.effect.each([
                 }),
             );
             expect({
+                colored: text !== colors.unstyle(text),
+                labels,
+                absent: scenario.absent.filter(label => labels.includes(label)),
+                stats: Object.fromEntries(
+                    header.map((label, index) => [label, values[index]]),
+                ),
                 calls,
-                labels: (yield* repository
-                    .getTestResultsStream(saved, numberSchemas)
+                saved: (yield* repository
+                    .getTestResultsStream(saved, config.testSuite)
                     .pipe(Stream.runCollect)).map(row => row.label),
             }).toEqual({
+                colored: false,
+                labels: scenario.visible,
+                absent: [],
+                stats: {
+                    evaluation: 'answer',
+                    cases: '3',
+                    'count:TP': '1',
+                    'count:failure-timeout': '1',
+                },
                 calls: 3,
-                labels: ['TP', 'failure-timeout', 'inconclusive'],
+                saved: ['TP', 'failure-timeout', 'inconclusive'],
             });
         }).pipe(Effect.provide(services)),
 );
@@ -590,6 +627,7 @@ it.effect.each(['', ' TP', 'TP,', 'failure\ntimeout'])(
                 testSuite: {
                     name: 'invalid-label-filter',
                     schemas: numberSchemas,
+                    evaluations,
                     testCases: [{input: 1, expected: 1}],
                     program: (input: number) =>
                         Effect.sync(() => {
@@ -604,7 +642,7 @@ it.effect.each(['', ' TP', 'TP,', 'failure\ntimeout'])(
                 'summarize',
                 '--labels',
                 labels,
-            ]).pipe(Effect.flip);
+            ]).pipe(Effect.provide(Stdio.layerTest({})), Effect.flip);
             expect({tag: error._tag, calls}).toEqual({
                 tag: 'ShowHelp',
                 calls: 0,
@@ -613,22 +651,24 @@ it.effect.each(['', ' TP', 'TP,', 'failure\ntimeout'])(
 );
 
 it.effect(
-    'fresh and cached summaries style current and previous custom labels using the current settings',
+    'fresh and cached summaries color current and previous labels by the current valences',
     () =>
         Effect.gen(function* () {
             let calls = 0;
             let label = 'failure-timeout';
+            const answer = (
+                aggregates: PT.Test.Evaluation<
+                    number,
+                    number,
+                    number,
+                    number
+                >['aggregates'],
+            ) => ({
+                ...evaluation(Schema.Finite, () => label),
+                aggregates,
+            });
             const config = {
                 dbPath: ':memory:',
-                displayConfig: {
-                    labels: {
-                        'failure-timeout': {
-                            color: 'magenta',
-                            valence: 'negative',
-                        },
-                        recovered: {color: 'cyan', valence: 'positive'},
-                    },
-                } satisfies Partial<PT.DisplayConfig.DisplayConfig>,
                 testSuite: {
                     name: 'custom-style',
                     schemas: numberSchemas,
@@ -638,8 +678,18 @@ it.effect(
                             calls++;
                             return input;
                         }),
-                    evaluate: (result: number, expected: number) =>
-                        [{key: 'answer', result, expected, label}] as const,
+                    evaluations: {
+                        answer: answer([
+                            PT.Label.count({
+                                label: 'failure-timeout',
+                                valence: PT.Valence.NEGATIVE,
+                            }),
+                            PT.Label.count({
+                                label: 'recovered',
+                                valence: PT.Valence.POSITIVE,
+                            }),
+                        ]),
+                    },
                 },
             };
             const first = yield* prepareReport({
@@ -647,9 +697,10 @@ it.effect(
                 config,
                 cached: false,
             });
+            // Without a baseline, every result is new.
             expect(
                 (yield* first.chunks.pipe(Stream.runCollect)).join(''),
-            ).toContain(colors.magenta('failure-timeout'));
+            ).toContain(colors.yellow('failure-timeout'));
             const repository = yield* PT.TestRepository.TestRepository;
             yield* repository.commitTestRuns([first.run]);
             label = 'recovered';
@@ -666,20 +717,37 @@ it.effect(
             const output = (yield* fresh.chunks.pipe(Stream.runCollect)).join(
                 '',
             );
-            expect(output).toContain(colors.cyan('recovered'));
-            expect(output).toContain(colors.magenta('failure-timeout'));
+            expect(output).toContain(colors.green('recovered'));
+            expect(output).toContain(colors.red('failure-timeout'));
             expect({
                 calls,
-                counts: fresh.stats.counts,
+                after: view(fresh.after),
                 cached: (yield* cached.chunks.pipe(Stream.runCollect)).join(''),
             }).toEqual({
                 calls: 2,
-                counts: {TP: 0, TN: 0, FP: 0, FN: 0, recovered: 1},
+                after: [
+                    {
+                        evaluation: 'answer',
+                        cases: 1,
+                        aggregates: {
+                            'count:failure-timeout': 0,
+                            'count:recovered': 1,
+                        },
+                    },
+                ],
                 cached: output,
             });
             const neutral = yield* prepareReport({
                 mode: 'summarize',
-                config: {...config, displayConfig: {labels: {}}},
+                config: {
+                    ...config,
+                    testSuite: {
+                        ...config.testSuite,
+                        evaluations: {
+                            answer: answer([PT.Classify.precision()]),
+                        },
+                    },
+                },
                 cached: true,
             });
             const neutralOutput = (yield* neutral.chunks.pipe(
@@ -689,32 +757,11 @@ it.effect(
             expect(neutralOutput).toContain(' recovered ');
             const plain = yield* prepareReport({
                 mode: 'summarize',
-                config: {
-                    ...config,
-                    displayConfig: {...config.displayConfig, colorize: false},
-                },
+                config: {...config, displayConfig: {colorize: false}},
                 cached: true,
             });
-            const plainOutput = (yield* plain.chunks.pipe(
-                Stream.runCollect,
-            )).join('');
-            expect(plainOutput).toBe(colors.unstyle(output));
-            const run = yield* repository
-                .getTestResultsStream(cached.run, numberSchemas)
-                .pipe(PT.Test.runCollectRecord(cached.run));
-            const previousRun = Option.getOrThrow(
-                yield* repository.getBaselineTestRun(cached.run),
+            expect((yield* plain.chunks.pipe(Stream.runCollect)).join('')).toBe(
+                colors.unstyle(output),
             );
-            const previous = yield* repository
-                .getTestResultsStream(previousRun, numberSchemas)
-                .pipe(PT.Test.runCollectRecord(previousRun));
-            expect(
-                yield* PT.Show.summarize({
-                    testRun: run,
-                    previousTestRun: Option.some(previous),
-                    schemas: numberSchemas,
-                    displayConfig: config.displayConfig,
-                }),
-            ).toBe(output);
         }).pipe(Effect.scoped, Effect.provide(services)),
 );

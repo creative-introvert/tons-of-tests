@@ -12,18 +12,17 @@ import {
 import {resolveRun, selectVariants} from './test-run.js';
 
 export const _commit = Effect.fnUntraced(function* <
-    I = unknown,
-    O = unknown,
-    T = unknown,
-    A = O,
-    B = T,
+    I,
+    O,
+    T,
+    V extends PT.Test.EvaluationsBound,
     S = never,
 >({
     config: {testSuite},
     variant,
     run,
 }: {
-    config: AppConfigShape<I, O, T, A, B, S>;
+    config: AppConfigShape<I, O, T, V, S>;
     variant?: string | undefined;
     run?: Extract<RunReference, {_tag: 'Run'}> | undefined;
 }) {
@@ -37,7 +36,7 @@ export const _commit = Effect.fnUntraced(function* <
         run !== undefined
             ? [yield* resolveRun(testSuite.name, run)]
             : yield* Effect.forEach(
-                  yield* selectVariants<I, O, T, A, B, S>(testSuite, variant),
+                  yield* selectVariants<I, O, T, V, S>(testSuite, variant),
                   variant =>
                       Effect.gen(function* () {
                           const latest = yield* repository.getLatestTestRun({
@@ -51,13 +50,6 @@ export const _commit = Effect.fnUntraced(function* <
                           return latest.value;
                       }),
               );
-    for (const selected of selections) {
-        if (selected.name !== testSuite.name) {
-            return yield* new InvalidCommandOptions({
-                message: `Run ${selected.id} belongs to suite ${selected.name}, not ${testSuite.name}.`,
-            });
-        }
-    }
     const committed = yield* repository.commitTestRuns(selections);
     for (const saved of committed) {
         yield* Console.log(
@@ -66,18 +58,11 @@ export const _commit = Effect.fnUntraced(function* <
     }
 });
 
-export const commit = <
-    I = unknown,
-    O = unknown,
-    T = unknown,
-    A = O,
-    B = T,
-    S = never,
->(
-    config: AppConfigShape<I, O, T, A, B, S>,
+export const commit = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
+    config: AppConfigShape<I, O, T, V, S>,
 ) =>
     Command.make('commit', {variant, run: exactRun}, options =>
-        _commit<I, O, T, A, B, S>({
+        _commit<I, O, T, V, S>({
             config,
             variant: Option.getOrUndefined(options.variant),
             run: Option.getOrUndefined(options.run),

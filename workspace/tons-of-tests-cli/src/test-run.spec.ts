@@ -18,8 +18,21 @@ import {effectNoDeps} from './index.js';
 
 const numberSchemas = {
     testCase: {input: Schema.Finite, expected: Schema.Finite},
-    evaluation: {result: Schema.Finite, expected: Schema.Finite},
 };
+/** Compares the whole number, as the suites did before evaluations. */
+const evaluations = {
+    result: {
+        schemas: {result: Schema.Finite, expected: Schema.Finite},
+        evaluate: (output: number, expected: number) =>
+            Effect.succeed({
+                result: output,
+                expected,
+                label: output === expected ? 'TP' : 'FP',
+            }),
+        aggregates: [PT.Classify.precision()] as const,
+    },
+};
+const numberSuite = {schemas: numberSchemas, evaluations};
 const services = Layer.mergeAll(
     PT.TestRepository.TestRepository.TestLayer,
     NodeServices.layer,
@@ -39,6 +52,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
                 testSuite: {
                     name: 'incomplete',
                     schemas: numberSchemas,
+                    evaluations,
                     testCases: Array.from({length: 60}, (_, input) => ({
                         input,
                         expected: input,
@@ -64,7 +78,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
                 }),
             );
             const partial = yield* repository
-                .getTestResultsStream(failed, numberSchemas)
+                .getTestResultsStream(failed, numberSuite)
                 .pipe(Stream.runCollect);
             const error = yield* effectNoDeps(config, [
                 'node',
@@ -77,7 +91,8 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
                 error: error._tag,
             }).toEqual({
                 state: 'Failed',
-                saved: 50,
+                // Every case before the failing one.
+                saved: 55,
                 error: 'TestRunIncomplete',
             });
             yield* Ref.set(shouldFail, false);
@@ -123,6 +138,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
                 testSuite: {
                     name: 'running',
                     schemas: numberSchemas,
+                    evaluations,
                     testCases: [{input: 1, expected: 1}],
                     program: (input: number) => Effect.succeed(input),
                 },
@@ -159,6 +175,7 @@ it.effect('interruption leaves saved batches in a failed attempt', () =>
             testSuite: {
                 name: 'interrupted',
                 schemas: numberSchemas,
+                evaluations,
                 testCases: Array.from({length: 60}, (_, input) => ({
                     input,
                     expected: input,
@@ -183,7 +200,7 @@ it.effect('interruption leaves saved batches in a failed attempt', () =>
             }),
         );
         const results = yield* repository
-            .getTestResultsStream(run, numberSchemas)
+            .getTestResultsStream(run, numberSuite)
             .pipe(Stream.runCollect);
         const error = yield* repository.commitTestRuns([run]).pipe(Effect.flip);
         expect({
@@ -205,6 +222,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
                 testSuite: {
                     name: 'empty',
                     schemas: numberSchemas,
+                    evaluations,
                     testCases: Stream.fromEffect(
                         Ref.update(reads, n => n + 1),
                     ).pipe(Stream.drain),
@@ -236,6 +254,7 @@ it.effect(
                 testSuite: {
                     name: 'variants',
                     schemas: numberSchemas,
+                    evaluations,
                     testCases: [{input: 1, expected: 1}],
                     variants: {
                         A: {
@@ -337,6 +356,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
                 testSuite: {
                     name: 'ordered',
                     schemas: numberSchemas,
+                    evaluations,
                     variants: {
                         B: {program: program('B')},
                         A: {program: program('A')},
@@ -407,6 +427,7 @@ it.effect.each([
                 testSuite: {
                     name: 'selection',
                     schemas: numberSchemas,
+                    evaluations,
                     variants,
                     testCases: Stream.fromEffect(
                         Ref.update(reads, n => n + 1),
@@ -435,6 +456,13 @@ it.effect(
     () =>
         Effect.gen(function* () {
             const repository = yield* PT.TestRepository.TestRepository;
+            // The cache and the snapshots number runs separately. Commit first,
+            // so no snapshot gets the ID of the Running or Failed attempt.
+            const empty = yield* repository.withTestRun(
+                {name: 'saved-only', variant: 'C'},
+                () => Effect.void,
+            );
+            const [saved] = yield* repository.commitTestRuns([empty.run]);
             const started = yield* Deferred.make<PT.TestRepository.TestRun>();
             const pending = yield* Effect.forkChild(
                 repository.withTestRun(
@@ -446,15 +474,16 @@ it.effect(
                 ),
             );
             const running = yield* Deferred.await(started);
+            // Another variant, so this attempt does not replace the Running one.
             yield* repository
-                .withTestRun({name: 'saved-only', variant: 'A'}, () =>
+                .withTestRun({name: 'saved-only', variant: 'B'}, () =>
                     Effect.fail('failed'),
                 )
                 .pipe(Effect.result);
             const failed = Option.getOrThrow(
                 yield* repository.getLatestTestRun({
                     name: 'saved-only',
-                    variant: 'A',
+                    variant: 'B',
                 }),
             );
             let calls = 0;
@@ -463,6 +492,7 @@ it.effect(
                 testSuite: {
                     name: 'saved-only',
                     schemas: numberSchemas,
+                    evaluations,
                     testCases: [{input: 1, expected: 1}],
                     variants: {
                         A: {
@@ -482,8 +512,20 @@ it.effect(
             for (const run of [running, failed]) {
                 for (const args of [
                     ['stats', '--runs', `run:${run.id}`],
-                    ['diff', '--from', `run:${run.id}`, '--to', 'run:999'],
-                    ['diff', '--from', 'run:999', '--to', `run:${run.id}`],
+                    [
+                        'diff',
+                        '--from',
+                        `run:${run.id}`,
+                        '--to',
+                        `run:${saved.id}`,
+                    ],
+                    [
+                        'diff',
+                        '--from',
+                        `run:${saved.id}`,
+                        '--to',
+                        `run:${run.id}`,
+                    ],
                     ['commit', '--run', `run:${run.id}`],
                 ]) {
                     const error = yield* effectNoDeps(config, [
@@ -491,7 +533,11 @@ it.effect(
                         'suite',
                         ...args,
                     ]).pipe(Effect.flip);
-                    expect(error._tag).toBe('TestRunNotFound');
+                    expect(
+                        error._tag === 'TestRunNotFound'
+                            ? error.testRunId
+                            : error._tag,
+                    ).toBe(run.id);
                 }
             }
             expect({
@@ -506,7 +552,7 @@ it.effect(
 );
 
 it.effect(
-    'saved CLI comparisons and summaries preserve codec failures and never rerun a program',
+    'saved CLI comparisons and summaries reject runs of other suites and never rerun a program',
     () =>
         Effect.gen(function* () {
             const repository = yield* PT.TestRepository.TestRepository;
@@ -516,6 +562,7 @@ it.effect(
                 testSuite: {
                     name: 'original-suite',
                     schemas: numberSchemas,
+                    evaluations,
                     testCases: [{input: 1, expected: 1}],
                     program: (input: number) =>
                         Effect.sync(() => {
@@ -541,9 +588,20 @@ it.effect(
                             input: Schema.String,
                             expected: Schema.String,
                         },
-                        evaluation: {
-                            result: Schema.String,
-                            expected: Schema.String,
+                    },
+                    evaluations: {
+                        text: {
+                            schemas: {
+                                result: Schema.String,
+                                expected: Schema.String,
+                            },
+                            evaluate: (output: string, expected: string) =>
+                                Effect.succeed({
+                                    result: output,
+                                    expected,
+                                    label: 'TP',
+                                }),
+                            aggregates: [PT.Classify.precision()] as const,
                         },
                     },
                     testCases: [{input: 'one', expected: 'one'}],
@@ -560,25 +618,14 @@ it.effect(
             });
             for (const args of [
                 ['stats', '--runs', `run:${run.id}`],
-                ['diff', '--from', `run:${run.id}`, '--to', `run:${run.id}`],
+                ['diff', '--from', `run:${run.id}`, '--to', 'default'],
             ]) {
                 const error = yield* effectNoDeps(reader, [
                     'node',
                     'suite',
                     ...args,
                 ]).pipe(Effect.flip);
-                expect(error._tag).toBe('TestValueError');
-                if (error._tag === 'TestValueError') {
-                    expect({
-                        suite: error.suite,
-                        field: error.field,
-                        operation: error.operation,
-                    }).toEqual({
-                        suite: 'original-suite',
-                        field: 'testCase.input',
-                        operation: 'decode',
-                    });
-                }
+                expect(error._tag).toBe('InvalidCommandOptions');
             }
             expect({
                 calls,

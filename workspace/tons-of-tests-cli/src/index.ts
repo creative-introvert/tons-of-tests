@@ -12,14 +12,16 @@ import {stats} from './stats.js';
 import {runs} from './runs.js';
 import {VERSION} from './version.js';
 
-const makeCli = <I, O, T, A, B, S>(config: AppConfigShape<I, O, T, A, B, S>) =>
+const makeCli = <I, O, T, V extends PT.Test.EvaluationsBound, S>(
+    config: AppConfigShape<I, O, T, V, S>,
+) =>
     Command.make('tons-of-tests').pipe(
         Command.withSubcommands([
-            summarize<I, O, T, A, B, S>(config),
-            diff<I, O, T, A, B, S>(config),
-            commit<I, O, T, A, B, S>(config),
-            stats<I, O, T, A, B, S>(config),
-            runs<I, O, T, A, B, S>(config),
+            summarize<I, O, T, V, S>(config),
+            diff<I, O, T, V, S>(config),
+            commit<I, O, T, V, S>(config),
+            stats<I, O, T, V, S>(config),
+            runs<I, O, T, V, S>(config),
         ]),
     );
 
@@ -28,8 +30,8 @@ const makeCli = <I, O, T, A, B, S>(config: AppConfigShape<I, O, T, A, B, S>) =>
  * A `:memory:` snapshot baseline lasts until the layer closes. Separate CLI processes
  * can reuse its default disk cache, but they do not share its baseline.
  */
-export const buildLayer = <I, O, T, A, B, S>(
-    config: AppConfigShape<I, O, T, A, B, S>,
+export const buildLayer = <I, O, T, V extends PT.Test.EvaluationsBound, S>(
+    config: AppConfigShape<I, O, T, V, S>,
 ) =>
     Layer.provideMerge(
         Layer.unwrap(
@@ -82,15 +84,19 @@ export const effectNoDeps = <
     I = unknown,
     O = unknown,
     T = unknown,
-    A = O,
-    B = T,
+    V extends PT.Test.EvaluationsBound = PT.Test.Evaluations<
+        O,
+        T,
+        never,
+        never
+    >,
     S = never,
 >(
-    config: AppConfigShape<I, O, T, A, B, S>,
+    config: AppConfigShape<I, O, T, V, S>,
     args?: ReadonlyArray<string>,
 ) =>
     Effect.suspend(() => {
-        const command = makeCli<I, O, T, A, B, S>(config);
+        const command = makeCli<I, O, T, V, S>(config);
         return args === undefined
             ? Command.run(command, {version: VERSION, renderErrors: false})
             : Command.runWith(command, {version: VERSION, renderErrors: false})(
@@ -100,56 +106,88 @@ export const effectNoDeps = <
 
 /**
  * Opens the run cache and provides platform services for this call.
- * The caller must provide services required by every program and the case stream.
+ * The caller must provide services required by every program, every `evaluate`,
+ * and the case stream.
  * Use `effectNoDeps` with one `buildLayer` to retain an in-memory baseline across calls.
  */
 export const effect = <
     I = unknown,
     O = unknown,
     T = unknown,
-    A = O,
-    B = T,
+    V extends PT.Test.EvaluationsBound = PT.Test.Evaluations<
+        O,
+        T,
+        never,
+        never
+    >,
     S = never,
 >(
-    config: AppConfigShape<I, O, T, A, B, S>,
+    config: AppConfigShape<I, O, T, V, S>,
     args?: ReadonlyArray<string>,
 ) =>
-    effectNoDeps<I, O, T, A, B, S>(config, args).pipe(
-        Effect.provide(buildLayer<I, O, T, A, B, S>(config)),
+    effectNoDeps<I, O, T, V, S>(config, args).pipe(
+        Effect.provide(buildLayer<I, O, T, V, S>(config)),
     );
 
 /**
- * Runs suites whose programs and case stream need no Effect services.
+ * Runs suites whose programs, case stream, and `evaluate` functions need no Effect services.
  * For a suite that needs services, use `effect` and provide them there.
  */
 export function run<
     I = unknown,
     O = unknown,
     T = unknown,
-    A = O,
-    B = T,
+    V extends PT.Test.EvaluationsBound = PT.Test.Evaluations<
+        O,
+        T,
+        never,
+        never
+    >,
     S = never,
 >(
-    config: AppConfigShape<I, O, T, A, B, S> & {
-        testSuite: PT.Test.TestSuite<I, O, T, unknown, never, A, B>;
+    config: AppConfigShape<I, O, T, V, S> & {
+        testSuite: PT.Test.TestSuite<
+            I,
+            O,
+            T,
+            unknown,
+            never,
+            PT.Test.Evaluations<O, T, unknown, never>
+        >;
     },
     args?: ReadonlyArray<string>,
 ): void;
-export function run<I, O, T, E, A = O, B = T>(
+export function run<I, O, T, E>(
     config: AppConfigShape<
         I,
         O,
         T,
-        A,
-        B,
-        PT.Test.TestSuite<I, O, T, E, never, A, B>
+        PT.Test.Evaluations<O, T, E, never>,
+        PT.Test.TestSuite<
+            I,
+            O,
+            T,
+            E,
+            never,
+            PT.Test.Evaluations<O, T, E, never>
+        >
     >,
     args?: ReadonlyArray<string>,
 ): void {
-    effect<I, O, T, A, B, PT.Test.TestSuite<I, O, T, E, never, A, B>>(
-        config,
-        args,
-    ).pipe(
+    effect<
+        I,
+        O,
+        T,
+        PT.Test.Evaluations<O, T, E, never>,
+        PT.Test.TestSuite<
+            I,
+            O,
+            T,
+            E,
+            never,
+            PT.Test.Evaluations<O, T, E, never>
+        >
+    >(config, args).pipe(
         // CLI callers get exit code 1 after all variants are shown.
         // Callers of `effect` receive DiffNonEmpty in the error channel.
         Effect.catchIf(Schema.is(DiffNonEmpty), () =>
@@ -171,11 +209,15 @@ export const getBaselineRun = <
     I = unknown,
     O = unknown,
     T = unknown,
-    A = O,
-    B = T,
+    V extends PT.Test.EvaluationsBound = PT.Test.Evaluations<
+        O,
+        T,
+        never,
+        never
+    >,
     S = never,
 >(
-    config: AppConfigShape<I, O, T, A, B, S>,
+    config: AppConfigShape<I, O, T, V, S>,
     variant?: string,
 ): Promise<PT.TestRepository.TestRun | null> =>
     Effect.gen(function* () {
@@ -190,7 +232,7 @@ export const getBaselineRun = <
         });
         return Option.getOrNull(baseline);
     }).pipe(
-        Effect.provide(buildLayer<I, O, T, A, B, S>(config)),
+        Effect.provide(buildLayer<I, O, T, V, S>(config)),
         Effect.runPromise,
     );
 

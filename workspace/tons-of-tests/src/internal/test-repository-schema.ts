@@ -10,7 +10,7 @@ export const tables = {
     testRunResults: 'test-run-results',
 } as const;
 
-const format = {cache: 1414480721, snapshot: 1414480722};
+const format = {cache: 1414480723, snapshot: 1414480724};
 const decodeVersion = Schema.decodeUnknownEffect(
     Schema.Tuple([Schema.Struct({user_version: Schema.Int})]),
 );
@@ -73,27 +73,29 @@ export const initializeSchema = Effect.fnUntraced(function* (
                 CREATE TABLE ${sql(tables.testResults)} (
                     id TEXT PRIMARY KEY,
                     hashTestCase TEXT NOT NULL,
-                    key TEXT NOT NULL,
+                    evaluation TEXT NOT NULL,
                     input TEXT NOT NULL,
                     result TEXT NOT NULL,
                     expected TEXT NOT NULL,
-                    label TEXT NOT NULL
+                    label TEXT NOT NULL,
+                    score REAL
                 );
             `;
-            yield* sql`CREATE INDEX idx_tr_case_key ON ${sql(tables.testResults)}(hashTestCase, key);`;
+            yield* sql`CREATE INDEX idx_tr_case_key ON ${sql(tables.testResults)}(hashTestCase, evaluation);`;
+            // `evaluationOrdering` is the evaluation's position in the suite's
+            // declaration when the result was saved. Unlike rowid, VACUUM keeps it.
             yield* sql`
                 CREATE TABLE ${sql(tables.testRunResults)} (
                     testRun INTEGER NOT NULL REFERENCES ${sql(tables.testRuns)}(id) ON DELETE CASCADE,
                     testResult TEXT NOT NULL REFERENCES ${sql(tables.testResults)}(id),
                     ordering INTEGER NOT NULL,
-                    resultOrdering INTEGER NOT NULL,
-                    timeMillis REAL NOT NULL,
+                    evaluationOrdering INTEGER NOT NULL,
                     tags TEXT NOT NULL,
                     UNIQUE (testRun, testResult)
                 );
             `;
             yield* sql`CREATE INDEX idx_trr_testresult ON ${sql(tables.testRunResults)}(testResult);`;
-            yield* sql`CREATE INDEX idx_trr_run_order ON ${sql(tables.testRunResults)}(testRun, ordering, resultOrdering, testResult);`;
+            yield* sql`CREATE INDEX idx_trr_run_order ON ${sql(tables.testRunResults)}(testRun, ordering, evaluationOrdering, testResult);`;
             yield* sql.unsafe(`PRAGMA user_version = ${format[store]};`);
         }),
     );

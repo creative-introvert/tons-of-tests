@@ -5,15 +5,8 @@ import {Effect, Option, Schema, Stdio, Stream} from 'effect';
 import type {AppConfigShape} from './Config.js';
 import {variant} from './common.js';
 
-export const runs = <
-    I = unknown,
-    O = unknown,
-    T = unknown,
-    A = O,
-    B = T,
-    S = never,
->(
-    config: AppConfigShape<I, O, T, A, B, S>,
+export const runs = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
+    config: AppConfigShape<I, O, T, V, S>,
 ) =>
     Command.make(
         'runs',

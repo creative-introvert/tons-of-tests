@@ -4,11 +4,29 @@ export type AppConfigShape<
     I = unknown,
     O = unknown,
     T = unknown,
-    A = O,
-    B = T,
-    S = PT.Test.TestSuite<I, O, T, never, never, A, B>,
+    V extends PT.Test.EvaluationsBound = PT.Test.Evaluations<
+        O,
+        T,
+        never,
+        never
+    >,
+    S = PT.Test.TestSuite<
+        I,
+        O,
+        T,
+        never,
+        never,
+        PT.Test.Evaluations<O, T, never, never>
+    >,
 > = {
-    testSuite: PT.Test.TestSuite<I, O, T, unknown, unknown, A, B> &
+    testSuite: PT.Test.TestSuite<
+        I,
+        O,
+        T,
+        unknown,
+        unknown,
+        PT.Test.CheckEvaluations<O, T, V>
+    > &
         PT.Test.InferTestSuite<S>;
     /**
      * Snapshot database. Only `commit` creates or changes this file.
@@ -30,7 +48,10 @@ export type AppConfigShape<
      * File paths must refer to different cache and snapshot files.
      */
     cachePath?: string | undefined;
-    /** Current colors and label valence apply to fresh, cached, and committed reports. */
+    /**
+     * Colors follow the valences of the suite's evaluations. Current settings apply
+     * to fresh, cached, and committed reports.
+     */
     displayConfig?: Partial<PT.DisplayConfig.DisplayConfig> | undefined;
     concurrency?: number | undefined;
 };

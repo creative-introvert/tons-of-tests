@@ -1,7 +1,9 @@
-import * as t from 'vitest';
+import * as t from '@effect/vitest';
 import {Option, Schema} from 'effect';
 
-import {makeClassify, median, precision, recall, values} from './Classify.js';
+import type * as Aggregate from '../Aggregate.js';
+import {precision, recall} from '../Classify.js';
+import {makeClassify, values} from './Classify.js';
 
 const classify = makeClassify<unknown, unknown>({
     isEqual: Schema.toEquivalence(Schema.Unknown),
@@ -62,55 +64,42 @@ t.describe('makeClassify', () => {
     });
 });
 
-t.describe('precision', () => {
-    t.test.each([
-        {description: 'no predictions -> 0', m: {TP: 0, FP: 0}, expected: 0},
-        {description: 'all TP -> 1', m: {TP: 3, FP: 0}, expected: 1},
-        {description: 'half FP -> 0.5', m: {TP: 1, FP: 1}, expected: 0.5},
-    ])('$description', ({m, expected}) => {
-        t.expect(precision(m)).toBe(expected);
-    });
-});
+const run = (aggregate: Aggregate.Aggregate, labels: ReadonlyArray<string>) => {
+    const fold = aggregate.start();
+    for (const label of labels) {
+        fold.step({result: null, expected: null, label});
+    }
+    return {name: aggregate.name, value: fold.finish()};
+};
 
-t.describe('recall', () => {
+t.describe('precision and recall', () => {
     t.test.each([
         {
-            description: 'no actual positives -> 0',
-            m: {TP: 0, FN: 0},
-            expected: 0,
-        },
-        {description: 'all TP -> 1', m: {TP: 3, FN: 0}, expected: 1},
-        {description: 'half FN -> 0.5', m: {TP: 1, FN: 1}, expected: 0.5},
-    ])('$description', ({m, expected}) => {
-        t.expect(recall(m)).toBe(expected);
-    });
-});
-
-t.describe('median', () => {
-    t.test.each([
-        {description: 'empty -> none', xs: [], expected: Option.none<number>()},
-        {description: 'single -> value', xs: [7], expected: Option.some(7)},
-        {
-            description: 'two elements -> average',
-            xs: [1, 2],
-            expected: Option.some(1.5),
+            description: 'precision ignores FN, TN, and custom labels',
+            aggregate: precision(),
+            labels: ['TP', 'FP', 'TP', 'FN', 'TN', 'refused'],
+            expected: {name: 'precision', value: Option.some(2 / 3)},
         },
         {
-            description: 'odd length -> middle',
-            xs: [3, 1, 2],
-            expected: Option.some(2),
+            description: 'precision without TP or FP -> none',
+            aggregate: precision({name: 'p'}),
+            labels: ['FN', 'TN', 'refused'],
+            expected: {name: 'p', value: Option.none()},
         },
         {
-            description: 'even length -> average of middle two',
-            xs: [1, 2, 3, 4],
-            expected: Option.some(2.5),
+            // Precision of these labels would be 1/2.
+            description: 'recall ignores FP, TN, and custom labels',
+            aggregate: recall(),
+            labels: ['TP', 'FN', 'FN', 'FP', 'TN', 'refused'],
+            expected: {name: 'recall', value: Option.some(1 / 3)},
         },
         {
-            description: 'unsorted even length',
-            xs: [4, 1, 3, 2],
-            expected: Option.some(2.5),
+            description: 'recall without TP or FN -> none',
+            aggregate: recall({name: 'r'}),
+            labels: ['FP', 'TN', 'refused'],
+            expected: {name: 'r', value: Option.none()},
         },
-    ])('$description', ({xs, expected}) => {
-        t.expect(median(xs)).toStrictEqual(expected);
+    ])('$description', ({aggregate, labels, expected}) => {
+        t.expect(run(aggregate, labels)).toStrictEqual(expected);
     });
 });

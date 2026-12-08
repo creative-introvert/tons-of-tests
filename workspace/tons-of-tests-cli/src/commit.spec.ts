@@ -5,14 +5,26 @@ import {Effect, Layer, Option, Schema, Stdio, Stream} from 'effect';
 
 import {effectNoDeps} from './index.js';
 
+/** Compares the whole number, as the suites did before evaluations. */
+const result = {
+    schemas: {result: Schema.Finite, expected: Schema.Finite},
+    evaluate: (output: number, expected: number) =>
+        Effect.succeed({
+            result: output,
+            expected,
+            label: output === expected ? 'TP' : 'FP',
+        }),
+    aggregates: [PT.Classify.precision()] as const,
+};
+
 const config = {
     dbPath: ':memory:',
     testSuite: {
         name: 'commits',
         schemas: {
             testCase: {input: Schema.Finite, expected: Schema.Finite},
-            evaluation: {result: Schema.Finite, expected: Schema.Finite},
         },
+        evaluations: {result},
         testCases: [],
         variants: {},
     },
@@ -139,7 +151,7 @@ it.effect(
             });
             const rows = yield* Effect.forEach(snapshots, run =>
                 repository
-                    .getTestResultsStream(run, selected.testSuite.schemas)
+                    .getTestResultsStream(run, selected.testSuite)
                     .pipe(Stream.runCollect),
             );
             expect({

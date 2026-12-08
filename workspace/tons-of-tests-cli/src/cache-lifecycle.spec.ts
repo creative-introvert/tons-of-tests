@@ -7,15 +7,13 @@ import {ChildProcess, ChildProcessSpawner} from 'effect/process';
 const Result = Schema.Struct({
     id: Schema.String,
     hashTestCase: Schema.String,
-    key: Schema.String,
+    evaluation: Schema.String,
     ordering: Schema.Int,
-    resultOrdering: Schema.Int,
     input: Schema.Finite,
     result: Schema.Finite,
     expected: Schema.Finite,
     label: Schema.String,
     tags: Schema.Array(Schema.String),
-    timeMillis: Schema.Finite,
 });
 const RunResults = Schema.Struct({
     run: PT.TestRepository.TestRun,
