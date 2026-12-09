@@ -1,5 +1,11 @@
 # @creative-introvert/tons-of-tests
 
+## 3.0.0-rc.7
+
+### Minor Changes
+
+- Refactor: Rename domain names.
+
 ## 3.0.0-rc.6
 
 ### Minor Changes

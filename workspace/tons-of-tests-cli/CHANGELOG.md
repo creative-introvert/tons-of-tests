@@ -1,5 +1,16 @@
 # @creative-introvert/tons-of-tests-cli
 
+## 3.0.0-rc.7
+
+### Minor Changes
+
+- Refactor: Rename domain names.
+
+### Patch Changes
+
+- Updated dependencies
+  - @creative-introvert/tons-of-tests@3.0.0-rc.7
+
 ## 3.0.0-rc.6
 
 ### Minor Changes
