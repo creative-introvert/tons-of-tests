@@ -1,5 +1,11 @@
 # @creative-introvert/tons-of-tests
 
+## 3.0.0-rc.6
+
+### Minor Changes
+
+- Feat: Numeric scores, better errors.
+
 ## 3.0.0-rc.5
 
 ### Minor Changes
