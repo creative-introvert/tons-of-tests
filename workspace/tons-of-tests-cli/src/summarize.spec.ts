@@ -23,7 +23,7 @@ const services = Layer.merge(
     NodeServices.layer,
 );
 const config = {
-    dbPath: ':memory:',
+    snapshotPath: ':memory:',
     testSuite: {
         name: 'summary',
         schemas: {
@@ -31,10 +31,10 @@ const config = {
         },
         evaluations: {
             result: {
-                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                schemas: {actual: Schema.Finite, expected: Schema.Finite},
                 evaluate: (output: number, expected: number) =>
                     Effect.succeed({
-                        result: output,
+                        actual: output,
                         expected,
                         label: output === expected ? 'TP' : 'FP',
                     }),
@@ -51,7 +51,7 @@ const config = {
 };
 
 /** Summaries as plain values; `format` functions don't compare by value. */
-const view = (summaries: ReadonlyArray<PT.Test.EvaluationSummary>) =>
+const view = (summaries: ReadonlyArray<PT.Test.EvaluationStats>) =>
     summaries.map(({evaluation, cases, aggregates}) => ({
         evaluation,
         cases,
@@ -85,8 +85,10 @@ it.effect(
             });
             expect({
                 counts: [first.count, second.count, cached.count],
-                after: [first.after, second.after, cached.after].map(view),
-                before: [first.before, second.before, cached.before],
+                after: [first.toStats, second.toStats, cached.toStats].map(
+                    view,
+                ),
+                before: [first.fromStats, second.fromStats, cached.fromStats],
                 cachedOutput: yield* cached.chunks.pipe(Stream.runCollect),
             }).toEqual({
                 counts: [3, 3, 3],
@@ -140,10 +142,10 @@ it.effect(
                 isEqual: Schema.toEquivalence(Schema.Finite),
             });
             const field = (key: keyof typeof expected) => ({
-                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                schemas: {actual: Schema.Finite, expected: Schema.Finite},
                 evaluate: (output: typeof expected, target: typeof expected) =>
                     Effect.succeed({
-                        result: output[key],
+                        actual: output[key],
                         expected: target[key],
                         label: classify(output[key], target[key]),
                     }),
@@ -153,7 +155,7 @@ it.effect(
                 ] as const,
             });
             const grouped = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'grouped-summary',
                     testCases: [
@@ -201,16 +203,16 @@ it.effect(
                 .pipe(Stream.runCollect);
             expect({
                 calls: yield* Ref.get(hits),
-                visible: {count: filtered.count, after: view(filtered.after)},
+                visible: {count: filtered.count, after: view(filtered.toStats)},
                 saved: saved.map(row => [
                     row.input,
                     row.evaluation,
-                    row.result,
+                    row.actual,
                     row.expected,
                     row.label,
                 ]),
-                cached: {count: cached.count, after: view(cached.after)},
-                hidden: {count: hidden.count, after: view(hidden.after)},
+                cached: {count: cached.count, after: view(cached.toStats)},
+                hidden: {count: hidden.count, after: view(hidden.toStats)},
             }).toEqual({
                 calls: 2,
                 visible: {
@@ -229,7 +231,7 @@ it.effect(
                     ['call-2', 'budget', 80, 100, 'FP'],
                     ['call-2', 'need', 2, 2, 'TP'],
                 ],
-                cached: {count: 4, after: view(hidden.after)},
+                cached: {count: 4, after: view(hidden.toStats)},
                 hidden: {
                     count: 0,
                     after: [
@@ -258,7 +260,7 @@ it.effect(
             yield* _commit({config});
             const snapshot = Option.getOrThrow(
                 yield* repository.getBaselineTestRun({
-                    name: 'summary',
+                    suite: 'summary',
                     variant: 'default',
                 }),
             );
@@ -276,17 +278,17 @@ it.effect(
 
 const person = (calls: Ref.Ref<number>) => {
     const value = {
-        schemas: {result: Schema.Finite, expected: Schema.Finite},
+        schemas: {actual: Schema.Finite, expected: Schema.Finite},
         evaluate: (output: number, expected: number) =>
             Effect.succeed({
-                result: output,
+                actual: output,
                 expected,
                 label: output === expected ? 'TP' : 'FP',
-                score: Math.abs(output - expected),
+                measure: Math.abs(output - expected),
             }),
     };
     return {
-        dbPath: ':memory:',
+        snapshotPath: ':memory:',
         testSuite: {
             name: 'person',
             schemas: {
@@ -296,7 +298,10 @@ const person = (calls: Ref.Ref<number>) => {
             program: (input: number) =>
                 Ref.update(calls, n => n + 1).pipe(Effect.as(input)),
             evaluations: {
-                ageError: {...value, aggregates: [PT.Score.median()] as const},
+                ageError: {
+                    ...value,
+                    aggregates: [PT.Measure.median()] as const,
+                },
                 occupation: {
                     ...value,
                     aggregates: [PT.Classify.precision()] as const,
@@ -415,12 +420,12 @@ it.effect(
             yield* run(before, ['commit']);
             const baseline = Option.getOrThrow(
                 yield* repository.getBaselineTestRun({
-                    name: 'person',
+                    suite: 'person',
                     variant: 'default',
                 }),
             );
             const snapshots = yield* repository.listTestRuns({
-                name: 'person',
+                suite: 'person',
                 limit: 100,
             });
             const cached = yield* run(after, ['summarize', '--cached']).pipe(
@@ -435,11 +440,11 @@ it.effect(
                         : cached._tag,
                 diff:
                     diff._tag === 'TestEvaluationNotFound'
-                        ? [diff.store, diff.testRunId]
+                        ? [diff.store, diff.runId]
                         : diff._tag,
                 calls: yield* Ref.get(calls),
                 snapshots: yield* repository.listTestRuns({
-                    name: 'person',
+                    suite: 'person',
                     limit: 100,
                 }),
             }).toEqual({

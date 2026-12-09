@@ -1,7 +1,7 @@
 /**
  * Whether more is better (`POSITIVE`), less is better (`NEGATIVE`), or neither
- * (`NEUTRAL`). `sign(after - before) * valence` is positive when a change from
- * `before` to `after` is better.
+ * (`NEUTRAL`). `sign(to - from) * valence` is positive when a change from
+ * `from` to `to` is better.
  */
 export type Valence = -1 | 0 | 1;
 // `as const` keeps the literal types when a suite is stored in a variable.

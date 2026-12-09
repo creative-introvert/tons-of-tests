@@ -33,7 +33,7 @@ const repositoryServices = Layer.merge(
 const numberSuite = {
     schemas: {testCase: {input: Schema.Finite}},
     evaluations: {
-        result: {schemas: {result: Schema.Finite, expected: Schema.Finite}},
+        result: {schemas: {actual: Schema.Finite, expected: Schema.Finite}},
     },
 };
 
@@ -42,11 +42,11 @@ const result = (
     overrides: Partial<TestResult<number, number, number>> = {},
 ): TestResult<number, number, number> => ({
     id: `result-${value}`,
-    hashTestCase: `case-${value}`,
+    caseHash: `case-${value}`,
     evaluation: 'result',
-    ordering: value,
+    caseIndex: value,
     input: value,
-    result: value,
+    actual: value,
     expected: value,
     label: 'TP',
     tags: [],
@@ -56,12 +56,12 @@ const result = (
 it.effect('lookups never create missing runs or baselines', () =>
     Effect.gen(function* () {
         const repository = yield* TestRepository;
-        const input = {name: 'missing', variant: 'A'};
+        const input = {suite: 'missing', variant: 'A'};
         expect({
             exact: yield* repository.getTestRun({store: 'snapshot', id: 10}),
             latest: yield* repository.getLatestTestRun(input),
             baseline: yield* repository.getBaselineTestRun(input),
-            variants: yield* repository.listVariantBaselines(input.name),
+            variants: yield* repository.listVariantBaselines(input.suite),
             runs: yield* repository.listTestRuns({...input, limit: 50}),
             saved: yield* getAllTestRuns,
         }).toEqual({
@@ -78,7 +78,7 @@ it.effect('lookups never create missing runs or baselines', () =>
                     TestRun.make({
                         store: 'snapshot',
                         id: 10,
-                        name: 'missing',
+                        suite: 'missing',
                         variant: 'A',
                         state: 'Complete',
                     }),
@@ -86,7 +86,7 @@ it.effect('lookups never create missing runs or baselines', () =>
                 .pipe(Effect.flip),
         ).toMatchObject({
             _tag: 'TestRunNotFound',
-            testRunId: 10,
+            runId: 10,
         });
     }).pipe(Effect.provide(TestRepository.TestLayer)),
 );
@@ -97,7 +97,7 @@ it.effect.each([false, true])(
         Effect.gen(function* () {
             const repository = yield* TestRepository;
             const saved = yield* repository.withTestRun(
-                {name: 'success', variant: 'A'},
+                {suite: 'success', variant: 'A'},
                 run =>
                     Effect.gen(function* () {
                         expect(run.store).toBe('cache');
@@ -144,7 +144,7 @@ it.effect.each(['failure', 'defect'] as const)(
             const problem = new Error('program failed');
             const saved = Array.from({length: 55}, (_, index) => result(index));
             const exit = yield* repository
-                .withTestRun({name: 'failure', variant: 'A'}, run =>
+                .withTestRun({suite: 'failure', variant: 'A'}, run =>
                     repository
                         .insertTestResults(saved, run, numberSuite)
                         .pipe(
@@ -158,7 +158,7 @@ it.effect.each(['failure', 'defect'] as const)(
                 .pipe(Effect.exit);
             const run = Option.getOrThrow(
                 yield* repository.getLatestTestRun({
-                    name: 'failure',
+                    suite: 'failure',
                     variant: 'A',
                 }),
             );
@@ -185,8 +185,8 @@ it.effect.each(['failure', 'defect'] as const)(
                 rows: saved,
                 commit: expect.objectContaining({
                     _tag: 'TestRunIncomplete',
-                    testSuiteName: 'failure',
-                    testRunId: run.id,
+                    suite: 'failure',
+                    runId: run.id,
                     variant: 'A',
                 }),
             });
@@ -198,12 +198,12 @@ it.effect('marks a synchronous callback throw Failed', () =>
         const repository = yield* TestRepository;
         const problem = new Error('callback threw');
         const exit = yield* repository
-            .withTestRun({name: 'throw', variant: 'A'}, () => {
+            .withTestRun({suite: 'throw', variant: 'A'}, () => {
                 throw problem;
             })
             .pipe(Effect.exit);
         const run = Option.getOrThrow(
-            yield* repository.getLatestTestRun({name: 'throw', variant: 'A'}),
+            yield* repository.getLatestTestRun({suite: 'throw', variant: 'A'}),
         );
         expect({
             state: run.state,
@@ -223,7 +223,7 @@ it.effect('interruption keeps saved results and marks the run Failed', () =>
         const repository = yield* TestRepository;
         const started = yield* Deferred.make<TestRun>();
         const fiber = yield* Effect.forkChild(
-            repository.withTestRun({name: 'interrupt', variant: 'A'}, run =>
+            repository.withTestRun({suite: 'interrupt', variant: 'A'}, run =>
                 repository
                     .insertTestResult(result(2), run, numberSuite)
                     .pipe(
@@ -261,7 +261,7 @@ it.effect('failed creation does not invoke the callback', () =>
         `;
         let called = false;
         const error = yield* repository
-            .withTestRun({name: 'creation', variant: 'A'}, () => {
+            .withTestRun({suite: 'creation', variant: 'A'}, () => {
                 called = true;
                 return Effect.void;
             })
@@ -291,7 +291,7 @@ it.effect.each(['success', 'failure', 'defect'] as const)(
             const problem = new Error('execution failure');
             let calls = 0;
             const exit = yield* repository
-                .withTestRun({name: 'finalization', variant: 'A'}, run => {
+                .withTestRun({suite: 'finalization', variant: 'A'}, run => {
                     calls++;
                     return repository
                         .insertTestResult(result(3), run, numberSuite)
@@ -308,7 +308,7 @@ it.effect.each(['success', 'failure', 'defect'] as const)(
                 .pipe(Effect.exit);
             const run = Option.getOrThrow(
                 yield* repository.getLatestTestRun({
-                    name: 'finalization',
+                    suite: 'finalization',
                     variant: 'A',
                 }),
             );
@@ -366,7 +366,7 @@ it.effect.each(['failure', 'interruption'] as const)(
     outcome =>
         Effect.gen(function* () {
             const repository = yield* TestRepository;
-            const input = {name: 'replace', variant: 'A'};
+            const input = {suite: 'replace', variant: 'A'};
             const first = yield* repository.withTestRun(input, run =>
                 repository.insertTestResult(result(1), run, numberSuite),
             );
@@ -414,7 +414,7 @@ it.effect.each(['failure', 'interruption'] as const)(
 it.effect('a replaced running attempt cannot write results or finish', () =>
     Effect.gen(function* () {
         const repository = yield* TestRepository;
-        const input = {name: 'overlap', variant: 'A'};
+        const input = {suite: 'overlap', variant: 'A'};
         const started = yield* Deferred.make<TestRun>();
         const finish = yield* Deferred.make<void>();
         const first = yield* Effect.forkChild(
@@ -454,7 +454,7 @@ it.effect(
             const fs = yield* FileSystem.FileSystem;
             const directory = yield* fs.makeTempDirectoryScoped();
             const options = {
-                dbPath: `${directory}/snapshots.sqlite`,
+                snapshotPath: `${directory}/snapshots.sqlite`,
                 cachePath: `${directory}/cache.sqlite`,
                 snapshotIdentity: 'history',
             };
@@ -464,7 +464,7 @@ it.effect(
                     ['A', 'B', 'C', 'A', 'B', 'C'],
                     (variant, index) =>
                         repository
-                            .withTestRun({name: 'history', variant}, run =>
+                            .withTestRun({suite: 'history', variant}, run =>
                                 repository.insertTestResult(
                                     result(index, {
                                         label:
@@ -495,7 +495,7 @@ it.effect(
                     baselines:
                         yield* repository.listVariantBaselines('history'),
                     history: (yield* repository.listTestRuns({
-                        name: 'history',
+                        suite: 'history',
                         limit: 100,
                     })).map(({isBaseline, ...run}) => run),
                     results: yield* Effect.forEach(snapshots, run =>
@@ -532,7 +532,7 @@ it.effect.each(['Complete', 'Failed'] as const)(
                 tags: ['a,b', '', ' de ', '日本語'],
             });
             yield* repository
-                .withTestRun({name: 'immutable', variant: 'A'}, run =>
+                .withTestRun({suite: 'immutable', variant: 'A'}, run =>
                     repository
                         .insertTestResult(original, run, numberSuite)
                         .pipe(
@@ -546,7 +546,7 @@ it.effect.each(['Complete', 'Failed'] as const)(
                 .pipe(Effect.exit);
             const saved = Option.getOrThrow(
                 yield* repository.getLatestTestRun({
-                    name: 'immutable',
+                    suite: 'immutable',
                     variant: 'A',
                 }),
             );
@@ -557,13 +557,13 @@ it.effect.each(['Complete', 'Failed'] as const)(
                         {
                             ...original,
                             tags: ['changed'],
-                            ordering: 10,
+                            caseIndex: 10,
                         },
                         result(2),
                     ],
                     TestRun.make({
                         id: saved.id,
-                        name: saved.name,
+                        suite: saved.suite,
                         variant: saved.variant,
                         store: 'cache',
                         state: 'Running',
@@ -596,18 +596,18 @@ it.effect.each(['Complete', 'Failed'] as const)(
 );
 
 it.effect(
-    'shares result content while retaining each run’s ordering and tags',
+    'shares result content while retaining each run’s case order and tags',
     () =>
         Effect.gen(function* () {
             const repository = yield* TestRepository;
             const first = result(1, {
                 tags: ['a,b', '', '日本語'],
-                ordering: 7,
+                caseIndex: 7,
             });
-            const second = {...first, tags: [], ordering: 1};
+            const second = {...first, tags: [], caseIndex: 1};
             const saved = yield* Effect.forEach([first, second], (row, index) =>
                 repository.withTestRun(
-                    {name: 'shared', variant: index === 0 ? 'A' : 'B'},
+                    {suite: 'shared', variant: index === 0 ? 'A' : 'B'},
                     run =>
                         repository
                             .insertTestResult(row, run, numberSuite)
@@ -646,15 +646,15 @@ it.effect(
         Effect.gen(function* () {
             const repository = yield* TestRepository;
             const rows = Array.from({length: 51}, (_, index) => result(index));
-            rows[50] = result(50, {result: Number.NaN});
+            rows[50] = result(50, {actual: Number.NaN});
             const error = yield* repository
-                .withTestRun({name: 'encoding', variant: 'A'}, run =>
+                .withTestRun({suite: 'encoding', variant: 'A'}, run =>
                     repository.insertTestResults(rows, run, numberSuite),
                 )
                 .pipe(Effect.flip);
             const saved = Option.getOrThrow(
                 yield* repository.getLatestTestRun({
-                    name: 'encoding',
+                    suite: 'encoding',
                     variant: 'A',
                 }),
             );
@@ -670,7 +670,7 @@ it.effect(
                     suite: 'encoding',
                     caseNumber: 51,
                     evaluation: 'result',
-                    field: 'evaluation.result',
+                    field: 'evaluation.actual',
                     operation: 'encode',
                     cause: expect.objectContaining({_tag: 'SchemaError'}),
                 }),
@@ -690,7 +690,7 @@ it.effect('a failed batch rolls back its content and links', () =>
             BEGIN SELECT RAISE(ABORT, 'forced link failure'); END;
         `;
         const error = yield* repository
-            .withTestRun({name: 'atomic-batch', variant: 'A'}, run =>
+            .withTestRun({suite: 'atomic-batch', variant: 'A'}, run =>
                 repository.insertTestResults(
                     [result(1), result(2)],
                     run,
@@ -702,7 +702,7 @@ it.effect('a failed batch rolls back its content and links', () =>
             error: error._tag,
             state: Option.getOrThrow(
                 yield* repository.getLatestTestRun({
-                    name: 'atomic-batch',
+                    suite: 'atomic-batch',
                     variant: 'A',
                 }),
             ).state,
@@ -726,7 +726,7 @@ it.effect(
             const sql = yield* snapshot;
             const previous = yield* Effect.forEach(['A', 'B'], variant =>
                 repository.withTestRun(
-                    {name: 'atomic-commit', variant},
+                    {suite: 'atomic-commit', variant},
                     () => Effect.void,
                 ),
             );
@@ -734,7 +734,7 @@ it.effect(
                 previous.map(({run}) => run),
             );
             const next = yield* Effect.forEach(['A', 'B'], (variant, index) =>
-                repository.withTestRun({name: 'atomic-commit', variant}, run =>
+                repository.withTestRun({suite: 'atomic-commit', variant}, run =>
                     repository.insertTestResult(
                         result(index),
                         run,
@@ -752,7 +752,7 @@ it.effect(
                 baselines:
                     yield* repository.listVariantBaselines('atomic-commit'),
                 history: (yield* repository.listTestRuns({
-                    name: 'atomic-commit',
+                    suite: 'atomic-commit',
                     limit: 100,
                 })).map(({isBaseline, ...run}) => run),
                 rows: yield* sql`SELECT * FROM ${sql(tables.testResults)};`,
@@ -779,7 +779,7 @@ it.effect(
                     repository
                         .withTestRun(
                             {
-                                name: 'pages',
+                                suite: 'pages',
                                 variant: index % 2 === 0 ? 'A' : 'B',
                             },
                             () => Effect.void,
@@ -793,20 +793,20 @@ it.effect(
             );
             yield* repository.commitTestRuns([runs[0]]);
             yield* repository.withTestRun(
-                {name: 'other-suite', variant: 'A'},
+                {suite: 'other-suite', variant: 'A'},
                 () => Effect.void,
             );
             const first = yield* repository.listTestRuns({
-                name: 'pages',
+                suite: 'pages',
                 limit: 50,
             });
             const second = yield* repository.listTestRuns({
-                name: 'pages',
+                suite: 'pages',
                 limit: 50,
                 before: first[49].id,
             });
             const third = yield* repository.listTestRuns({
-                name: 'pages',
+                suite: 'pages',
                 limit: 50,
                 before: second[49].id,
             });
@@ -816,7 +816,7 @@ it.effect(
                     .filter(run => run.isBaseline)
                     .map(({id}) => id),
                 filtered: (yield* repository.listTestRuns({
-                    name: 'pages',
+                    suite: 'pages',
                     variant: 'B',
                     limit: 100,
                 })).map(({id}) => id),
@@ -843,73 +843,75 @@ it.effect.each([0, -1, 101, 1.5, Number.NaN])(
             const repository = yield* TestRepository;
             expect(
                 (yield* repository
-                    .listTestRuns({name: 'limits', limit})
+                    .listTestRuns({suite: 'limits', limit})
                     .pipe(Effect.flip))._tag,
             ).toBe('SchemaError');
         }).pipe(Effect.provide(TestRepository.TestLayer)),
 );
 
-it.effect('pages tied result ordering and decodes only consumed pages', () =>
-    Effect.gen(function* () {
-        const repository = yield* TestRepository;
-        const sql = yield* SqlClient.SqlClient;
-        const results = Array.from({length: 205}, (_, index) =>
-            result(index, {
-                id: String(index).padStart(3, '0'),
-                ordering: Math.floor(index / 110),
-            }),
-        );
-        const {run} = yield* repository.withTestRun(
-            {name: 'result-pages', variant: 'A'},
-            run =>
-                repository.insertTestResults(
-                    results.toReversed(),
-                    run,
-                    numberSuite,
-                ),
-        );
-        expect(
-            yield* repository
-                .getTestResultsStream(run, numberSuite)
-                .pipe(Stream.runCollect),
-        ).toEqual(results);
-        expect(
-            yield* repository
-                .getTestResultsStream(run, numberSuite, [
-                    results[201],
-                    results[2],
-                ])
-                .pipe(Stream.runCollect),
-        ).toEqual([results[2], results[201]]);
-        expect(
-            yield* repository
-                .getTestResultsStream(run, numberSuite, [])
-                .pipe(Stream.runCollect),
-        ).toEqual([]);
-        const oversized = yield* repository
-            .getTestResultsStream(run, numberSuite, results.slice(0, 51))
-            .pipe(Stream.runDrain, Effect.exit);
-        expect(Exit.isFailure(oversized)).toBe(true);
-        yield* sql`UPDATE ${sql(tables.testResults)} SET result = 'invalid json' WHERE id = '204';`;
-        expect(
-            yield* repository
-                .getTestResultsStream(run, numberSuite)
-                .pipe(Stream.take(1), Stream.runCollect),
-        ).toEqual(results.slice(0, 1));
-        expect(
-            yield* repository
-                .getTestResultsStream(run, numberSuite)
-                .pipe(Stream.runDrain, Effect.flip),
-        ).toMatchObject({
-            _tag: 'TestValueError',
-            suite: 'result-pages',
-            caseNumber: 2,
-            evaluation: 'result',
-            field: 'evaluation.result',
-            operation: 'decode',
-            cause: {_tag: 'SchemaError'},
-        });
-    }).pipe(Effect.provide(TestRepository.TestLayer)),
+it.effect(
+    'pages results with tied case order and decodes only consumed pages',
+    () =>
+        Effect.gen(function* () {
+            const repository = yield* TestRepository;
+            const sql = yield* SqlClient.SqlClient;
+            const results = Array.from({length: 205}, (_, index) =>
+                result(index, {
+                    id: String(index).padStart(3, '0'),
+                    caseIndex: Math.floor(index / 110),
+                }),
+            );
+            const {run} = yield* repository.withTestRun(
+                {suite: 'result-pages', variant: 'A'},
+                run =>
+                    repository.insertTestResults(
+                        results.toReversed(),
+                        run,
+                        numberSuite,
+                    ),
+            );
+            expect(
+                yield* repository
+                    .getTestResultsStream(run, numberSuite)
+                    .pipe(Stream.runCollect),
+            ).toEqual(results);
+            expect(
+                yield* repository
+                    .getTestResultsStream(run, numberSuite, [
+                        results[201],
+                        results[2],
+                    ])
+                    .pipe(Stream.runCollect),
+            ).toEqual([results[2], results[201]]);
+            expect(
+                yield* repository
+                    .getTestResultsStream(run, numberSuite, [])
+                    .pipe(Stream.runCollect),
+            ).toEqual([]);
+            const oversized = yield* repository
+                .getTestResultsStream(run, numberSuite, results.slice(0, 51))
+                .pipe(Stream.runDrain, Effect.exit);
+            expect(Exit.isFailure(oversized)).toBe(true);
+            yield* sql`UPDATE ${sql(tables.testResults)} SET actual = 'invalid json' WHERE id = '204';`;
+            expect(
+                yield* repository
+                    .getTestResultsStream(run, numberSuite)
+                    .pipe(Stream.take(1), Stream.runCollect),
+            ).toEqual(results.slice(0, 1));
+            expect(
+                yield* repository
+                    .getTestResultsStream(run, numberSuite)
+                    .pipe(Stream.runDrain, Effect.flip),
+            ).toMatchObject({
+                _tag: 'TestValueError',
+                suite: 'result-pages',
+                caseNumber: 2,
+                evaluation: 'result',
+                field: 'evaluation.actual',
+                operation: 'decode',
+                cause: {_tag: 'SchemaError'},
+            });
+        }).pipe(Effect.provide(TestRepository.TestLayer)),
 );
 
 it.effect('malformed saved labels fail with SchemaError', () =>
@@ -917,7 +919,7 @@ it.effect('malformed saved labels fail with SchemaError', () =>
         const repository = yield* TestRepository;
         const sql = yield* SqlClient.SqlClient;
         const {run} = yield* repository.withTestRun(
-            {name: 'bad-label', variant: 'A'},
+            {suite: 'bad-label', variant: 'A'},
             run => repository.insertTestResult(result(1), run, numberSuite),
         );
         yield* sql`UPDATE ${sql(tables.testResults)} SET label = '';`;
@@ -937,17 +939,17 @@ it.effect(
         Effect.gen(function* () {
             const repository = yield* TestRepository;
             const cachedA = yield* repository.withTestRun(
-                {name: 'routing', variant: 'A'},
+                {suite: 'routing', variant: 'A'},
                 run => repository.insertTestResult(result(1), run, numberSuite),
             );
             const cachedB = yield* repository.withTestRun(
-                {name: 'routing', variant: 'B'},
+                {suite: 'routing', variant: 'B'},
                 run => repository.insertTestResult(result(2), run, numberSuite),
             );
             const [snapshotB] = yield* repository.commitTestRuns([cachedB.run]);
             expect(snapshotB.id).toBe(cachedA.run.id);
             yield* repository.withTestRun(
-                {name: 'routing', variant: 'B'},
+                {suite: 'routing', variant: 'B'},
                 run => repository.insertTestResult(result(3), run, numberSuite),
             );
             expect({
@@ -974,20 +976,20 @@ it.effect('commit preserves encoded bytes and never invokes value codecs', () =>
         const cache = yield* SqlClient.SqlClient;
         const {snapshot} = yield* TestRepositoryStorage;
         const run = yield* repository.withTestRun(
-            {name: 'encoded', variant: 'A'},
+            {suite: 'encoded', variant: 'A'},
             run =>
                 repository.insertTestResult(
                     result(1, {
                         label: 'failure-timeout',
                         tags: ['a,b', '', '日本語'],
-                        ordering: 5,
-                        score: 0.5,
+                        caseIndex: 5,
+                        measure: 0.5,
                     }),
                     run,
                     numberSuite,
                 ),
         );
-        yield* cache`UPDATE ${cache(tables.testResults)} SET input = ' 1 ', result = '1.0', expected = '1e0';`;
+        yield* cache`UPDATE ${cache(tables.testResults)} SET input = ' 1 ', actual = '1.0', expected = '1e0';`;
         yield* cache`UPDATE ${cache(tables.testRunResults)} SET tags = '[ "a,b", "", "日本語" ]';`;
         const [saved] = yield* repository.commitTestRuns([run.run]);
         const sql = yield* snapshot;
@@ -995,7 +997,7 @@ it.effect('commit preserves encoded bytes and never invokes value codecs', () =>
             repeated: yield* repository.commitTestRuns([run.run]),
             cache: yield* repository.getLatestTestRun(run.run),
             bytes: yield* sql`
-                SELECT input, result, expected, label, score, tags, ordering, evaluationOrdering
+                SELECT input, actual, expected, label, measure, tags, caseIndex, evaluationIndex
                 FROM ${sql(tables.testResults)} JOIN ${sql(tables.testRunResults)} ON id = testResult;
             `,
         }).toEqual({
@@ -1005,12 +1007,12 @@ it.effect('commit preserves encoded bytes and never invokes value codecs', () =>
                 {
                     label: 'failure-timeout',
                     input: ' 1 ',
-                    result: '1.0',
+                    actual: '1.0',
                     expected: '1e0',
                     tags: '[ "a,b", "", "日本語" ]',
-                    score: 0.5,
-                    ordering: 5,
-                    evaluationOrdering: 0,
+                    measure: 0.5,
+                    caseIndex: 5,
+                    evaluationIndex: 0,
                 },
             ],
         });
@@ -1021,7 +1023,7 @@ it.effect('rejects duplicate selections without changing a baseline', () =>
     Effect.gen(function* () {
         const repository = yield* TestRepository;
         const {run} = yield* repository.withTestRun(
-            {name: 'duplicate', variant: 'A'},
+            {suite: 'duplicate', variant: 'A'},
             () => Effect.void,
         );
         expect({
@@ -1030,7 +1032,7 @@ it.effect('rejects duplicate selections without changing a baseline', () =>
                 .pipe(Effect.flip))._tag,
             baseline: yield* repository.getBaselineTestRun(run),
             history: yield* repository.listTestRuns({
-                name: run.name,
+                suite: run.suite,
                 limit: 10,
             }),
         }).toEqual({
@@ -1048,24 +1050,24 @@ it.effect(
             const fs = yield* FileSystem.FileSystem;
             const directory = yield* fs.makeTempDirectoryScoped();
             const options = {
-                dbPath: `${directory}/missing.sqlite`,
+                snapshotPath: `${directory}/missing.sqlite`,
                 cachePath: `${directory}/cache.sqlite`,
                 snapshotIdentity: 'missing',
             };
             yield* Effect.gen(function* () {
                 const repository = yield* TestRepository;
                 const complete = yield* repository.withTestRun(
-                    {name: 'missing', variant: 'A'},
+                    {suite: 'missing', variant: 'A'},
                     () => Effect.void,
                 );
                 yield* repository
-                    .withTestRun({name: 'missing', variant: 'B'}, () =>
+                    .withTestRun({suite: 'missing', variant: 'B'}, () =>
                         Effect.fail('failed'),
                     )
                     .pipe(Effect.exit);
                 const failed = Option.getOrThrow(
                     yield* repository.getLatestTestRun({
-                        name: 'missing',
+                        suite: 'missing',
                         variant: 'B',
                     }),
                 );
@@ -1078,7 +1080,7 @@ it.effect(
                         id: 1,
                     }),
                     history: yield* repository.listTestRuns({
-                        name: 'missing',
+                        suite: 'missing',
                         limit: 10,
                     }),
                     variants: yield* repository.listVariantBaselines('missing'),
@@ -1108,14 +1110,14 @@ it.effect(
             const directory = yield* fs.makeTempDirectoryScoped();
             const filename = `${directory}/saved.sqlite`;
             const options = {
-                dbPath: filename,
+                snapshotPath: filename,
                 cachePath: `${directory}/cache.sqlite`,
                 snapshotIdentity: filename,
             };
             yield* Effect.gen(function* () {
                 const repository = yield* TestRepository;
                 const {run} = yield* repository.withTestRun(
-                    {name: 'protected', variant: 'A'},
+                    {suite: 'protected', variant: 'A'},
                     () => Effect.void,
                 );
                 yield* repository.commitTestRuns([run]);
@@ -1144,14 +1146,14 @@ it.effect(
             const fs = yield* FileSystem.FileSystem;
             const directory = yield* fs.makeTempDirectoryScoped();
             const options = {
-                dbPath: `${directory}/snapshot.sqlite`,
+                snapshotPath: `${directory}/snapshot.sqlite`,
                 cachePath: `${directory}/cache.sqlite`,
                 snapshotIdentity: 'readonly',
             };
             const [snapshot] = yield* Effect.gen(function* () {
                 const repository = yield* TestRepository;
                 const {run} = yield* repository.withTestRun(
-                    {name: 'readonly', variant: 'A'},
+                    {suite: 'readonly', variant: 'A'},
                     run =>
                         repository.insertTestResult(
                             result(7),
@@ -1161,8 +1163,8 @@ it.effect(
                 );
                 return yield* repository.commitTestRuns([run]);
             }).pipe(Effect.provide(TestRepository.layer(options)));
-            yield* fs.chmod(options.dbPath, 0o444);
-            const before = yield* fs.readFile(options.dbPath);
+            yield* fs.chmod(options.snapshotPath, 0o444);
+            const before = yield* fs.readFile(options.snapshotPath);
             yield* Effect.gen(function* () {
                 const repository = yield* TestRepository;
                 expect({
@@ -1175,14 +1177,14 @@ it.effect(
                     rows: [result(7)],
                 });
                 yield* repository.withTestRun(
-                    {name: 'readonly', variant: 'A'},
+                    {suite: 'readonly', variant: 'A'},
                     () => Effect.void,
                 );
-                yield* repository.listTestRuns({name: 'readonly', limit: 10});
+                yield* repository.listTestRuns({suite: 'readonly', limit: 10});
                 yield* repository.listVariantBaselines('readonly');
             }).pipe(Effect.provide(TestRepository.layer(options)));
             expect({
-                bytes: yield* fs.readFile(options.dbPath),
+                bytes: yield* fs.readFile(options.snapshotPath),
                 sidecars: (yield* fs.readDirectory(directory)).filter(name =>
                     name.startsWith('snapshot.sqlite-'),
                 ),
@@ -1197,14 +1199,14 @@ it.effect(
             const fs = yield* FileSystem.FileSystem;
             const directory = yield* fs.makeTempDirectoryScoped();
             const options = {
-                dbPath: `${directory}/old.sqlite`,
+                snapshotPath: `${directory}/old.sqlite`,
                 cachePath: `${directory}/cache.sqlite`,
                 snapshotIdentity: 'old',
             };
-            // The format markers before numeric scoring.
+            // The format markers before the domain-term renames.
             for (const [filename, marker] of [
-                [options.dbPath, 1414480722],
-                [options.cachePath, 1414480721],
+                [options.snapshotPath, 1414480724],
+                [options.cachePath, 1414480723],
             ] as const) {
                 yield* Effect.gen(function* () {
                     const sql = yield* SqlClient.SqlClient;
@@ -1217,11 +1219,11 @@ it.effect(
                     ),
                 );
             }
-            const before = yield* fs.readFile(options.dbPath);
+            const before = yield* fs.readFile(options.snapshotPath);
             yield* Effect.gen(function* () {
                 const repository = yield* TestRepository;
                 const {run} = yield* repository.withTestRun(
-                    {name: 'new', variant: 'A'},
+                    {suite: 'new', variant: 'A'},
                     () => Effect.void,
                 );
                 expect({
@@ -1238,7 +1240,7 @@ it.effect(
                     commitError: 'RepositoryFormatError',
                 });
             }).pipe(Effect.provide(TestRepository.layer(options)));
-            expect(yield* fs.readFile(options.dbPath)).toEqual(before);
+            expect(yield* fs.readFile(options.snapshotPath)).toEqual(before);
         }).pipe(Effect.scoped, Effect.provide(repositoryServices)),
 );
 
@@ -1253,7 +1255,7 @@ it.effect(
                 Effect.gen(function* () {
                     const repository = yield* TestRepository;
                     return (yield* repository.withTestRun(
-                        {name: 'same', variant: 'A'},
+                        {suite: 'same', variant: 'A'},
                         run =>
                             repository.insertTestResult(
                                 result(value),
@@ -1264,7 +1266,7 @@ it.effect(
                 }).pipe(
                     Effect.provide(
                         TestRepository.layer({
-                            dbPath: ':memory:',
+                            snapshotPath: ':memory:',
                             cachePath,
                             snapshotIdentity,
                         }),
@@ -1289,7 +1291,7 @@ it.effect(
             }).pipe(
                 Effect.provide(
                     TestRepository.layer({
-                        dbPath: ':memory:',
+                        snapshotPath: ':memory:',
                         cachePath,
                         snapshotIdentity: 'second',
                     }),
@@ -1305,7 +1307,7 @@ it.effect(
             const fs = yield* FileSystem.FileSystem;
             const directory = yield* fs.makeTempDirectoryScoped();
             const options = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 cachePath: `${directory}/cache.sqlite`,
                 snapshotIdentity: 'stable',
             };
@@ -1315,7 +1317,7 @@ it.effect(
                     result(index),
                 );
                 const {run} = yield* repository.withTestRun(
-                    {name: 'stable', variant: 'A'},
+                    {suite: 'stable', variant: 'A'},
                     run => repository.insertTestResults(rows, run, numberSuite),
                 );
                 let replaced = false;
@@ -1370,7 +1372,7 @@ it.effect('memory readers allow matching while delaying replacement', () =>
         const repository = yield* TestRepository;
         const rows = Array.from({length: 105}, (_, index) => result(index));
         const {run} = yield* repository.withTestRun(
-            {name: 'memory-read', variant: 'A'},
+            {suite: 'memory-read', variant: 'A'},
             run => repository.insertTestResults(rows, run, numberSuite),
         );
         const firstRead = yield* Deferred.make<void>();
@@ -1394,7 +1396,7 @@ it.effect('memory readers allow matching while delaying replacement', () =>
         yield* Deferred.await(firstRead);
         const writer = yield* Effect.forkChild(
             repository.withTestRun(
-                {name: run.name, variant: run.variant},
+                {suite: run.suite, variant: run.variant},
                 next =>
                     repository.insertTestResult(result(500), next, numberSuite),
             ),
@@ -1415,7 +1417,7 @@ it.effect(
             const fs = yield* FileSystem.FileSystem;
             const directory = yield* fs.makeTempDirectoryScoped();
             const options = {
-                dbPath: `${directory}/racing.sqlite`,
+                snapshotPath: `${directory}/racing.sqlite`,
                 cachePath: ':memory:',
                 snapshotIdentity: 'racing',
             };
@@ -1423,7 +1425,7 @@ it.effect(
             const racingFs = {
                 ...fs,
                 exists: (filename: string) =>
-                    filename === options.dbPath
+                    filename === options.snapshotPath
                         ? Effect.gen(function* () {
                               yield* Effect.gen(function* () {
                                   const sql = yield* SqlClient.SqlClient;
@@ -1445,7 +1447,7 @@ it.effect(
             const error = yield* Effect.gen(function* () {
                 const repository = yield* TestRepository;
                 const {run} = yield* repository.withTestRun(
-                    {name: 'racing', variant: 'A'},
+                    {suite: 'racing', variant: 'A'},
                     () => Effect.void,
                 );
                 return yield* repository.commitTestRuns([run]);
@@ -1456,7 +1458,7 @@ it.effect(
             );
             expect({
                 error: error._tag,
-                bytes: yield* fs.readFile(options.dbPath),
+                bytes: yield* fs.readFile(options.snapshotPath),
             }).toEqual({
                 error: 'RepositoryFormatError',
                 bytes: before,
@@ -1464,17 +1466,17 @@ it.effect(
         }).pipe(Effect.scoped, Effect.provide(repositoryServices)),
 );
 
-it.effect('keeps scores unchanged through insert, read, and commit', () =>
+it.effect('keeps measures unchanged through insert, read, and commit', () =>
     Effect.gen(function* () {
         const repository = yield* TestRepository;
         const rows = [
             result(0),
-            result(1, {score: 0}),
-            result(2, {score: -1.5}),
-            result(3, {score: 1e-9}),
+            result(1, {measure: 0}),
+            result(2, {measure: -1.5}),
+            result(3, {measure: 1e-9}),
         ];
         const {run} = yield* repository.withTestRun(
-            {name: 'scores', variant: 'A'},
+            {suite: 'measures', variant: 'A'},
             run => repository.insertTestResults(rows, run, numberSuite),
         );
         const [snapshot] = yield* repository.commitTestRuns([run]);
@@ -1499,7 +1501,7 @@ it.effect(
                 },
             };
             const {run} = yield* repository.withTestRun(
-                {name: 'removed', variant: 'A'},
+                {suite: 'removed', variant: 'A'},
                 run =>
                     repository.insertTestResults(
                         [
@@ -1519,17 +1521,17 @@ it.effect(
             expect(errors).toMatchObject([
                 {
                     _tag: 'TestEvaluationNotFound',
-                    testSuiteName: 'removed',
+                    suite: 'removed',
                     evaluation: 'removed',
                     store: 'cache',
-                    testRunId: run.id,
+                    runId: run.id,
                 },
                 {
                     _tag: 'TestEvaluationNotFound',
-                    testSuiteName: 'removed',
+                    suite: 'removed',
                     evaluation: 'removed',
                     store: 'snapshot',
-                    testRunId: snapshot.id,
+                    runId: snapshot.id,
                 },
             ]);
         }).pipe(Effect.provide(TestRepository.TestLayer)),
@@ -1539,7 +1541,7 @@ it.effect('reads an older run after the suite adds an evaluation', () =>
     Effect.gen(function* () {
         const repository = yield* TestRepository;
         const {run} = yield* repository.withTestRun(
-            {name: 'added', variant: 'A'},
+            {suite: 'added', variant: 'A'},
             run => repository.insertTestResult(result(1), run, numberSuite),
         );
         const after = {
@@ -1579,7 +1581,7 @@ it.effect(
                 ),
             ).flat();
             const {run} = yield* repository.withTestRun(
-                {name: 'evaluation-order', variant: 'A'},
+                {suite: 'evaluation-order', variant: 'A'},
                 run =>
                     repository.insertTestResults(rows.toReversed(), run, suite),
             );
@@ -1603,29 +1605,29 @@ it.effect(
         Effect.gen(function* () {
             const repository = yield* TestRepository;
             const amount = {
-                schemas: {result: Schema.BigInt, expected: Schema.BigInt},
+                schemas: {actual: Schema.BigInt, expected: Schema.BigInt},
             };
             const text = {
-                schemas: {result: Schema.String, expected: Schema.String},
+                schemas: {actual: Schema.String, expected: Schema.String},
             };
             const rows = [
                 {
                     ...result(1),
                     id: 'second',
                     evaluation: 'second',
-                    result: 9_007_199_254_740_993n,
+                    actual: 9_007_199_254_740_993n,
                     expected: 1n,
                 },
                 {
                     ...result(1),
                     id: 'first',
                     evaluation: 'first',
-                    result: 'actual',
+                    actual: 'actual',
                     expected: 'wanted',
                 },
             ];
             const {run} = yield* repository.withTestRun(
-                {name: 'mixed-codecs', variant: 'A'},
+                {suite: 'mixed-codecs', variant: 'A'},
                 run =>
                     repository.insertTestResults(rows.toReversed(), run, {
                         ...numberSuite,

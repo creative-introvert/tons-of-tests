@@ -24,7 +24,7 @@ type EvaluationSchemas = Readonly<
         string,
         {
             readonly schemas: {
-                readonly result: Schema.Codec<unknown, unknown>;
+                readonly actual: Schema.Codec<unknown, unknown>;
                 readonly expected: Schema.Codec<unknown, unknown>;
             };
         }
@@ -43,12 +43,12 @@ export type TestResultSchemas<
 };
 
 /**
- * Keeps only the latest attempt per snapshot identity, suite, and variant in a
- * disposable cache. A new attempt replaces the previous one, even if it later fails.
- * Only explicit commits write snapshots and baseline pointers. Saved snapshots
+ * Keeps only the latest cached run per snapshot identity, suite, and variant in a
+ * disposable cache. A new cached run replaces the old one, even if it later fails.
+ * Only explicit commits write snapshots and baseline pointers. Snapshots
  * stay unchanged, and history is never pruned.
  *
- * Reading a missing snapshot file returns no saved runs without creating the file.
+ * Reading a missing snapshot file returns no snapshots without creating the file.
  * Unsupported snapshot formats fail without changing the file. Unsupported cache
  * formats are discarded. Neither store has upgrade migrations.
  */
@@ -58,7 +58,7 @@ export type TestRepositoryShape = {
      * the suite's declared evaluation order at the time each result was saved.
      * Cached reads keep the same rows until the stream closes.
      * Results of an evaluation the suite no longer defines fail with
-     * `TestEvaluationNotFound`. If the attempt was already replaced, fail with
+     * `TestEvaluationNotFound`. If the cached run was already replaced, fail with
      * `TestRunReplaced` instead of reading its successor.
      */
     getTestResultsStream: <
@@ -71,32 +71,30 @@ export type TestRepositoryShape = {
          * Match at most 50 pairs of case and evaluation per call. Results keep their
          * stored order.
          */
-        matching?: ReadonlyArray<
-            Pick<TestResult, 'hashTestCase' | 'evaluation'>
-        >,
+        matching?: ReadonlyArray<Pick<TestResult, 'caseHash' | 'evaluation'>>,
     ) => Stream.Stream<TestResultOf<I, V>, RepositoryError>;
     /**
-     * Replace the latest cached attempt with a new `Running` attempt and call
+     * Replace the latest cached run with a new `Running` cached run and call
      * `execute` once. The callback can be interrupted. Save `Complete` after callback
      * success, including empty runs.
      * Save `Failed` after a callback failure, synchronous throw, defect, or
      * interruption. Return success only after saving `Complete`.
      *
      * Database errors propagate. If execution and finalization both fail, preserve
-     * both causes. A failed final write or abrupt process exit can leave the attempt
+     * both causes. A failed final write or abrupt process exit can leave the cached run
      * `Running`; it cannot be reused or committed.
      */
     withTestRun: <A, E = never, R = never>(
-        input: {name: string; variant: string},
+        input: {suite: string; variant: string},
         execute: (testRun: TestRun) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<{run: TestRun; value: A}, E | RepositoryError, R>;
-    /** Read an exact store and ID. A replaced cached attempt is missing. */
+    /** Read an exact store and ID. A replaced cached run is missing. */
     getTestRun: (
         run: Pick<TestRun, 'store' | 'id'>,
     ) => Effect.Effect<Option.Option<TestRun>, RepositoryError>;
-    /** Read the latest cached attempt in any state, including a complete empty run. */
+    /** Read the latest cached run in any state, including a complete empty run. */
     getLatestTestRun: (input: {
-        name: string;
+        suite: string;
         variant: string;
     }) => Effect.Effect<Option.Option<TestRun>, RepositoryError>;
     /**
@@ -104,18 +102,18 @@ export type TestRepositoryShape = {
      * A missing baseline is `None`; a complete empty baseline is `Some`.
      */
     getBaselineTestRun: (input: {
-        name: string;
+        suite: string;
         variant: string;
     }) => Effect.Effect<Option.Option<TestRun>, RepositoryError>;
     /**
-     * Save the exact selected attempts and their baseline pointers in one snapshot
-     * transaction. Return snapshots in selection order. Every selected attempt must
+     * Save the exact selected cached runs and their baseline pointers in one snapshot
+     * transaction. Return snapshots in selection order. Every selected cached run must
      * still exist and be `Complete` before a snapshot writer opens. Each suite and
      * variant may appear only once.
      *
-     * Copy stored values, scores, order, and tags without running programs or codecs.
+     * Copy stored values, measures, order, and tags without running programs or codecs.
      * A failed transaction leaves all snapshots and baselines unchanged. Recommitting
-     * an attempt reuses its execution UUID's snapshot. Selecting a saved snapshot
+     * a cached run reuses its execution UUID's snapshot. Selecting a snapshot
      * restores its baseline. The cache stays reusable after commit.
      *
      * Close file-backed snapshot writers before returning success, so copying the
@@ -125,11 +123,11 @@ export type TestRepositoryShape = {
         runs: readonly TestRun[],
     ) => Effect.Effect<readonly TestRun[], RepositoryError>;
     /**
-     * List committed snapshots by descending ID, including removed variants.
+     * List snapshots by descending ID, including removed variants.
      * `limit` must be 1–100; the next page has `id < before`.
      */
     listTestRuns: (input: {
-        name: string;
+        suite: string;
         variant?: string;
         before?: number;
         limit: number;
@@ -137,21 +135,21 @@ export type TestRepositoryShape = {
         ReadonlyArray<TestRun & {readonly isBaseline: boolean}>,
         RepositoryError
     >;
-    /** List variants with committed history by name, with each selected baseline. */
+    /** List variants that have snapshots, ordered by variant ID, with each selected baseline. */
     listVariantBaselines: (
-        name: string,
+        suite: string,
     ) => Effect.Effect<
         ReadonlyArray<{variant: string; baseline: Option.Option<TestRun>}>,
         RepositoryError
     >;
-    /** Only `Running` cached attempts accept writes. Complete and failed runs cannot change. */
+    /** Only `Running` cached runs accept writes. Complete and failed runs cannot change. */
     insertTestResult: <I>(
         input: TestResult<I>,
         testRun: TestRun,
         suite: TestResultSchemas<I>,
     ) => Effect.Effect<void, RepositoryError>;
     /**
-     * Check the stored attempt's state inside each batch transaction before writing.
+     * Check the cached run's state inside each batch transaction before writing.
      * Stores each result's position in the suite's declared evaluations, so reads
      * keep that order.
      */
@@ -174,7 +172,7 @@ export class TestRepository extends Context.Service<
      * `CLI.buildLayer` supplies both and resolves paths.
      */
     static layer(options: {
-        readonly dbPath: string;
+        readonly snapshotPath: string;
         readonly cachePath: string;
         readonly snapshotIdentity: string;
     }) {
@@ -190,7 +188,7 @@ export class TestRepository extends Context.Service<
     static readonly TestLayer = Layer.effectContext(
         Effect.gen(function* () {
             const stores = yield* makeTestRepository({
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 cachePath: ':memory:',
                 snapshotIdentity: 'test',
             });

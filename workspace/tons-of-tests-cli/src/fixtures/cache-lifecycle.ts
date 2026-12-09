@@ -18,7 +18,7 @@ import * as CLI from '../index.js';
 const Request = Schema.fromJsonString(
     Schema.Struct({
         directory: Schema.String,
-        dbPath: Schema.String,
+        snapshotPath: Schema.String,
         cachePath: Schema.optional(Schema.String),
         mode: Schema.Literals([
             'normal',
@@ -57,7 +57,7 @@ const main = Effect.gen(function* () {
             return input + request.offset + (variant === 'B' ? 100 : 0);
         });
     const config = {
-        dbPath: request.dbPath,
+        snapshotPath: request.snapshotPath,
         ...(request.cachePath === undefined
             ? {}
             : {cachePath: request.cachePath}),
@@ -69,10 +69,10 @@ const main = Effect.gen(function* () {
             },
             evaluations: {
                 result: {
-                    schemas: {result: Schema.Finite, expected: Schema.Finite},
+                    schemas: {actual: Schema.Finite, expected: Schema.Finite},
                     evaluate: (output: number, expected: number) =>
                         Effect.succeed({
-                            result: output,
+                            actual: output,
                             expected,
                             label: output === expected ? 'TP' : 'FP',
                         }),
@@ -137,7 +137,7 @@ const main = Effect.gen(function* () {
         const cache = yield* Effect.forEach(['A', 'B'], variant =>
             Effect.gen(function* () {
                 const run = yield* repository.getLatestTestRun({
-                    name: config.testSuite.name,
+                    suite: config.testSuite.name,
                     variant,
                 });
                 return Option.isSome(run)
@@ -147,12 +147,12 @@ const main = Effect.gen(function* () {
         );
         const baselines = yield* Effect.forEach(['A', 'B'], variant =>
             repository
-                .getBaselineTestRun({name: config.testSuite.name, variant})
+                .getBaselineTestRun({suite: config.testSuite.name, variant})
                 .pipe(Effect.map(Option.getOrNull)),
         );
         const snapshots = yield* Effect.forEach(
             yield* repository.listTestRuns({
-                name: config.testSuite.name,
+                suite: config.testSuite.name,
                 limit: 100,
             }),
             run =>

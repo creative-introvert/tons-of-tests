@@ -1,7 +1,7 @@
 # tots (tons-of-tests)
 
 A test runner for functions that are sometimes wrong: search, autocomplete, LLM
-calls, ML models. You don't get pass or fail. You get labels, scores, and
+calls, ML models. You don't get pass or fail. You get labels, measures, and
 numbers like precision or median error. Then you compare them across changes.
 
 Use it for:
@@ -14,7 +14,7 @@ or Jest for those.
 
 > [!WARNING]
 > tots is pre-release. Expect breaking changes. Old databases are not migrated.
-> After an upgrade, point `dbPath` at a new file.
+> After an upgrade, point `snapshotPath` at a new file.
 
 ## Install
 
@@ -43,7 +43,7 @@ const classify = Classify.makeClassify<number, number>({
 });
 
 CLI.run({
-    dbPath: 'my-suite.db',
+    snapshotPath: 'my-suite.db',
     testSuite: {
         name: 'my-suite',
         testCases: [
@@ -57,10 +57,10 @@ CLI.run({
         },
         evaluations: {
             result: {
-                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                schemas: {actual: Schema.Finite, expected: Schema.Finite},
                 evaluate: (output, expected) =>
                     Effect.succeed({
-                        result: output,
+                        actual: output,
                         expected,
                         label: classify(output, expected),
                     }),
@@ -85,28 +85,29 @@ The parts:
 | `evaluations` | Named checks. Each one runs on every output and returns one labeled result.      |
 | `aggregates`  | Numbers computed over all results of one evaluation, such as precision or a p95. |
 
-## Scores
+## Measures
 
-`evaluate` can also return a `score`. Use it for numeric error, distance,
-latency, or cost. Set `valence` so tots knows whether higher is better.
+`evaluate` can also return a `measure`. A measure is any number for one result,
+such as an error, a distance, a latency, or a cost. Set `valence` so tots knows
+whether a higher measure is better.
 
 ```ts
-import {Classify, Score, Valence} from '@creative-introvert/tons-of-tests';
+import {Classify, Measure, Valence} from '@creative-introvert/tons-of-tests';
 
 evaluations: {
     ageError: {
-        schemas: {result: Schema.Finite, expected: Schema.Finite},
-        valence: Valence.NEGATIVE, // a higher score is worse
+        schemas: {actual: Schema.Finite, expected: Schema.Finite},
+        valence: Valence.NEGATIVE, // a higher measure is worse
         evaluate: (output, expected) =>
             Effect.succeed({
-                result: output.age,
+                actual: output.age,
                 expected: expected.age,
                 label: Math.abs(output.age - expected.age) <= 2 ? 'TP' : 'FP',
-                score: Math.abs(output.age - expected.age),
+                measure: Math.abs(output.age - expected.age),
             }),
         aggregates: [
-            Score.median(),
-            Score.percentile({p: 95}),
+            Measure.median(),
+            Measure.percentile({p: 95}),
             Classify.precision(),
         ],
     },
@@ -123,13 +124,13 @@ evaluations: {
 
 Built-in aggregates:
 
-| Aggregate                                      | Value                              |
-| ---------------------------------------------- | ---------------------------------- |
-| `Classify.precision()`, `Classify.recall()`    | From `TP`, `FP`, and `FN` labels.  |
-| `Score.mean()`, `.min()`, `.max()`             | Over results that have a score.    |
-| `Score.median()`, `Score.percentile({p: 95})`  | Over results that have a score.    |
-| `Score.count()`                                | Number of results with a score.    |
-| `Label.count({label})`, `Label.share({label})` | How many results have this label.  |
+| Aggregate                                         | Value                              |
+| ------------------------------------------------- | ---------------------------------- |
+| `Classify.precision()`, `Classify.recall()`       | From `TP`, `FP`, and `FN` labels.  |
+| `Measure.mean()`, `.min()`, `.max()`              | Over results that have a measure.  |
+| `Measure.median()`, `Measure.percentile({p: 95})` | Over results that have a measure.  |
+| `Measure.count()`                                 | Number of results with a measure.  |
+| `Label.count({label})`, `Label.share({label})`    | How many results have this label.  |
 
 Write your own with `Aggregate.make`:
 
@@ -140,8 +141,8 @@ import {Option} from 'effect';
 const rootMeanSquare = Aggregate.make({
     name: 'rms',
     initial: () => ({sumSq: 0, n: 0}),
-    step: (s, {score}) =>
-        score === undefined ? s : {sumSq: s.sumSq + score ** 2, n: s.n + 1},
+    step: (s, {measure}) =>
+        measure === undefined ? s : {sumSq: s.sumSq + measure ** 2, n: s.n + 1},
     finish: ({sumSq, n}) =>
         n === 0 ? Option.none() : Option.some(Math.sqrt(sumSq / n)),
 });
@@ -155,7 +156,7 @@ A label can be any short string. Precision and recall ignore labels other than
 ```ts
 evaluate: (output, expected) =>
     Effect.succeed({
-        result: output,
+        actual: output,
         expected,
         label: output._tag === 'Timeout' ? 'timeout' : classify(output.value, expected),
     }),
@@ -211,7 +212,7 @@ pnpm tsx my-suite.ts diff        # run again and compare with the baseline
 | `stats`     | Runs the suite and shows only the aggregates.                   |
 | `diff`      | Runs the suite and shows what changed since the baseline.       |
 | `commit`    | Saves the last run as the baseline. Does not run anything.      |
-| `runs`      | Lists saved runs.                                               |
+| `runs`      | Lists snapshots.                                                |
 
 Common flags:
 
@@ -225,7 +226,7 @@ pnpm tsx my-suite.ts summarize --evaluations ageError --labels FP,FN --tags reti
 # Fail CI when anything changed.
 pnpm tsx my-suite.ts diff --exit-on-diff
 
-# Compare two saved runs without running the program.
+# Compare two snapshots without running the program.
 pnpm tsx my-suite.ts diff --from run:3 --to run:7
 ```
 
@@ -237,7 +238,7 @@ Run any command with `--help` to see all flags.
 use `CLI.effect` and provide them yourself:
 
 ```ts
-CLI.effect({testSuite, dbPath: 'my-suite.db'}).pipe(
+CLI.effect({testSuite, snapshotPath: 'my-suite.db'}).pipe(
     Effect.provide(MyServiceLive),
     NodeRuntime.runMain,
 );
@@ -249,11 +250,11 @@ instead of setting the exit code.
 ## Examples
 
 Runnable examples are in [workspace/examples/src/with-cli](./workspace/examples/src/with-cli).
-[numeric-scoring.ts](./workspace/examples/src/with-cli/numeric-scoring.ts)
+[estimate-person.ts](./workspace/examples/src/with-cli/estimate-person.ts)
 shows most features in one file.
 
 ```sh
-direnv exec . pnpm exec tsx workspace/examples/src/with-cli/numeric-scoring.ts summarize
+direnv exec . pnpm exec tsx workspace/examples/src/with-cli/estimate-person.ts summarize
 ```
 
 ## Why no runtime?

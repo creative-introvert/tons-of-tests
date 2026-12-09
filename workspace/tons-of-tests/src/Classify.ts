@@ -9,11 +9,11 @@ import {POSITIVE} from './Valence.js';
 export const ConfusionLabelSchema = internal.ConfusionLabelSchema;
 export type ConfusionLabel = typeof ConfusionLabelSchema.Type;
 
-export const values = internal.values;
+export const confusionLabels = internal.confusionLabels;
 export const defaultIsNil = internal.defaultIsNil;
 export const makeClassify = internal.makeClassify;
 
-export type Classify<O, T> = (output: O, expected: T) => Label;
+export type Classify<O, T> = (actual: O, expected: T) => Label;
 
 const ratio = (
     name: string,

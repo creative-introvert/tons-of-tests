@@ -36,7 +36,7 @@ const makeValences = (evaluations: EvaluationsBound) => {
         Object.entries(evaluations).map(([name, evaluation]) => [
             name,
             {
-                score: evaluation.valence ?? NEUTRAL,
+                measure: evaluation.valence ?? NEUTRAL,
                 labels: new Map(
                     evaluation.aggregates.flatMap(({label, valence}) =>
                         label === undefined || valence === undefined
@@ -51,19 +51,19 @@ const makeValences = (evaluations: EvaluationsBound) => {
         label: (evaluation: string, label: string): Valence =>
             byEvaluation.get(evaluation)?.labels.get(label) ??
             defaultValence(label),
-        score: (evaluation: string): Valence =>
-            byEvaluation.get(evaluation)?.score ?? NEUTRAL,
+        measure: (evaluation: string): Valence =>
+            byEvaluation.get(evaluation)?.measure ?? NEUTRAL,
     };
 };
 
 const showJson = (value: unknown): string[] =>
     JSON.stringify(value, null, 2).split('\n');
 
-const showScore = (result: {readonly score?: number}): string =>
-    result.score === undefined ? '' : String(result.score);
+const showMeasure = (result: {readonly measure?: number}): string =>
+    result.measure === undefined ? '' : String(result.measure);
 
-const showDiff = (expected: unknown, result: unknown): string[] =>
-    formatDiff(diff(expected, result))?.split('\n') ?? [];
+const showDiff = (expected: unknown, actual: unknown): string[] =>
+    formatDiff(diff(expected, actual))?.split('\n') ?? [];
 
 const measureRow = (
     widths: number[],
@@ -88,13 +88,13 @@ const decodeRow = Schema.decodeUnknownEffect(
  * Reads every row before it returns; callers may fold rows as they pass.
  * Use inside Effect.scoped; the returned chunks remain readable until that scope closes.
  * Each chunk ends in a newline. Conversion failures fail report preparation.
- * A result without `previousTestResult` is new, and its label shows in the new-result colors.
+ * A result without `baselineResult` is new, and its label shows in the new-result colors.
  */
-export const prepareSummary = Effect.fnUntraced(function* <I, E, R>(
+export const prepareResults = Effect.fnUntraced(function* <I, E, R>(
     results: Stream.Stream<
         {
-            readonly testResult: TestResult<I>;
-            readonly previousTestResult: Option.Option<TestResult<I>>;
+            readonly result: TestResult<I>;
+            readonly baselineResult: Option.Option<TestResult<I>>;
         },
         E,
         R
@@ -102,11 +102,11 @@ export const prepareSummary = Effect.fnUntraced(function* <I, E, R>(
     {
         suite,
         displayConfig,
-        hasPrevious = false,
+        hasBaseline = false,
     }: {
         suite: Suite<I>;
         displayConfig?: Partial<DisplayConfig> | undefined;
-        hasPrevious?: boolean;
+        hasBaseline?: boolean;
     },
 ) {
     const codec = makeResultCodec(suite, suite.name);
@@ -120,16 +120,18 @@ export const prepareSummary = Effect.fnUntraced(function* <I, E, R>(
         'input',
         'expected',
         'label',
-        'score',
-        'diff result',
-        ...(hasPrevious ? ['label₋₁', 'score₋₁', 'diff result₋₁'] : []),
+        'measure',
+        'diff actual',
+        ...(hasBaseline
+            ? ['baseline label', 'baseline measure', 'baseline diff actual']
+            : []),
     ];
     const rows = results.pipe(
         Stream.mapEffect(
-            Effect.fnUntraced(function* (context) {
-                const current = yield* codec.encode(context.testResult);
-                const previous = Option.isSome(context.previousTestResult)
-                    ? yield* codec.encode(context.previousTestResult.value)
+            Effect.fnUntraced(function* (row) {
+                const current = yield* codec.encode(row.result);
+                const baseline = Option.isSome(row.baselineResult)
+                    ? yield* codec.encode(row.baselineResult.value)
                     : undefined;
                 const showResultLabel = (
                     result: typeof current,
@@ -144,27 +146,27 @@ export const prepareSummary = Effect.fnUntraced(function* <I, E, R>(
                 const fields: string[][] = [
                     [''],
                     [
-                        (previous === undefined ? colors.green : colors.white)(
-                            current.hashTestCase.slice(0, 8),
+                        (baseline === undefined ? colors.green : colors.white)(
+                            current.caseHash.slice(0, 8),
                         ),
                     ],
                     [current.evaluation],
                     [...current.tags],
                     showJson(current.input),
                     showJson(current.expected),
-                    [showResultLabel(current, previous === undefined)],
-                    [showScore(current)],
-                    showDiff(current.expected, current.result),
+                    [showResultLabel(current, baseline === undefined)],
+                    [showMeasure(current)],
+                    showDiff(current.expected, current.actual),
                 ];
-                if (hasPrevious) {
+                if (hasBaseline) {
                     fields.push(
-                        previous === undefined
+                        baseline === undefined
                             ? ['']
-                            : [showResultLabel(previous, false)],
-                        previous === undefined ? [''] : [showScore(previous)],
-                        previous === undefined
+                            : [showResultLabel(baseline, false)],
+                        baseline === undefined ? [''] : [showMeasure(baseline)],
+                        baseline === undefined
                             ? []
-                            : showDiff(current.expected, previous.result),
+                            : showDiff(current.expected, baseline.actual),
                     );
                 }
                 return fields.map((values, index): [string, string[]] => [
@@ -176,7 +178,7 @@ export const prepareSummary = Effect.fnUntraced(function* <I, E, R>(
     );
     return yield* prepareTable(rows, {
         columns: labels.map(label => ({label})),
-        title: 'SUMMARY',
+        title: 'RESULTS',
         indexColumn: 0,
         displayConfig,
     });
@@ -184,8 +186,8 @@ export const prepareSummary = Effect.fnUntraced(function* <I, E, R>(
 
 /**
  * Show added and removed results with `-` where the other side is missing.
- * `Δ score` is `to - from`, colored by the evaluation's valence. It stays empty
- * when either side is missing or has no score. Added rows show the `to` label
+ * `Δ measure` is `to - from`, colored by the evaluation's valence. It stays empty
+ * when either side is missing or has no measure. Added rows show the `to` label
  * in the new-result colors.
  * Reads every row before it returns; callers may fold rows as they pass.
  * Prepare and consume the chunks inside `Effect.scoped` so temporary files stay available.
@@ -213,23 +215,23 @@ export const prepareComparison = Effect.fnUntraced(function* <I, E, R>(
         'evaluation',
         'input',
         'from label',
-        'from score',
+        'from measure',
         'from expected',
-        'from result',
+        'from actual',
         'to label',
-        'to score',
-        'Δ score',
+        'to measure',
+        'Δ measure',
         'to expected',
-        'to result',
+        'to actual',
     ];
     const rows = comparisons.pipe(
         Stream.mapEffect(
             Effect.fnUntraced(function* (comparison) {
-                const before =
+                const fromResult =
                     comparison._tag === 'OnlyTo'
                         ? undefined
                         : yield* codec.encode(comparison.from);
-                const after =
+                const toResult =
                     comparison._tag === 'OnlyFrom'
                         ? undefined
                         : yield* codec.encode(comparison.to);
@@ -238,7 +240,7 @@ export const prepareComparison = Effect.fnUntraced(function* <I, E, R>(
                         ? comparison.from.evaluation
                         : comparison.to.evaluation;
                 const showSide = (
-                    side: typeof before,
+                    side: typeof fromResult,
                     isNew: boolean,
                 ): [string, string, string, string] =>
                     side === undefined
@@ -250,24 +252,27 @@ export const prepareComparison = Effect.fnUntraced(function* <I, E, R>(
                                   valences.label(evaluation, side.label),
                                   isNew,
                               ),
-                              showScore(side),
+                              showMeasure(side),
                               JSON.stringify(side.expected, null, 2),
-                              JSON.stringify(side.result, null, 2),
+                              JSON.stringify(side.actual, null, 2),
                           ];
-                const [fromLabel, fromScore, fromExpected, fromResult] =
-                    showSide(before, false);
-                const [toLabel, toScore, toExpected, toResult] = showSide(
-                    after,
+                const [fromLabel, fromMeasure, fromExpected, fromActual] =
+                    showSide(fromResult, false);
+                const [toLabel, toMeasure, toExpected, toActual] = showSide(
+                    toResult,
                     comparison._tag === 'OnlyTo',
                 );
                 const delta =
-                    before?.score === undefined || after?.score === undefined
+                    fromResult?.measure === undefined ||
+                    toResult?.measure === undefined
                         ? ''
                         : colorChange(
                               cfg,
-                              after.score - before.score,
-                              valences.score(evaluation),
-                              formatNumber(after.score - before.score),
+                              toResult.measure - fromResult.measure,
+                              valences.measure(evaluation),
+                              formatNumber(
+                                  toResult.measure - fromResult.measure,
+                              ),
                           );
                 const fields = [
                     '',
@@ -279,16 +284,16 @@ export const prepareComparison = Effect.fnUntraced(function* <I, E, R>(
                             ? 'changed'
                             : 'unchanged',
                     evaluation,
-                    JSON.stringify((after ?? before)?.input, null, 2),
+                    JSON.stringify((toResult ?? fromResult)?.input, null, 2),
                     fromLabel,
-                    fromScore,
+                    fromMeasure,
                     fromExpected,
-                    fromResult,
+                    fromActual,
                     toLabel,
-                    toScore,
+                    toMeasure,
                     delta,
                     toExpected,
-                    toResult,
+                    toActual,
                 ];
                 return fields.map((value, index): [string, string[]] => [
                     labels[index],
@@ -298,22 +303,22 @@ export const prepareComparison = Effect.fnUntraced(function* <I, E, R>(
         ),
     );
     const identity = (run: TestRun) =>
-        `${run.name} / ${run.variant} / ${run.store === 'snapshot' ? `run:${run.id}` : 'cached attempt'}`;
-    const previous = Option.match(from, {
+        `${run.suite} / ${run.variant} / ${run.store === 'snapshot' ? `run:${run.id}` : 'cached run'}`;
+    const fromIdentity = Option.match(from, {
         onNone: () => 'no baseline',
         onSome: identity,
     });
     const table = yield* prepareTable(rows, {
         columns: labels.map(label => ({label})),
-        title: 'COMPARISON',
+        title: 'RESULTS',
         indexColumn: 0,
         displayConfig,
     });
     return {
         ...table,
-        chunks: Stream.make(`from: ${previous}\nto: ${identity(to)}\n`).pipe(
-            Stream.concat(table.chunks),
-        ),
+        chunks: Stream.make(
+            `from: ${fromIdentity}\nto: ${identity(to)}\n`,
+        ).pipe(Stream.concat(table.chunks)),
     };
 });
 
@@ -337,7 +342,7 @@ const prepareTable = Effect.fnUntraced(function* <E, R>(
 ) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* fs.makeTempFileScoped({
-        prefix: 'tons-of-tests-summary-',
+        prefix: 'tons-of-tests-results-',
         suffix: '.jsonl',
     });
     const cfg = {...makeDefault(), ...displayConfig};

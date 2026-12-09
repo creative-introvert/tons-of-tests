@@ -26,8 +26,8 @@ export const getAllTestRunResults = Effect.gen(function* () {
             Schema.Struct({
                 testRun: Schema.Int,
                 testResult: Schema.String,
-                ordering: Schema.Int,
-                evaluationOrdering: Schema.Int,
+                caseIndex: Schema.Int,
+                evaluationIndex: Schema.Int,
                 tags: Schema.fromJsonString(Schema.Array(Schema.String)),
             }),
         ),

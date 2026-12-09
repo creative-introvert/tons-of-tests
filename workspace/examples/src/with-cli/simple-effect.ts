@@ -37,10 +37,10 @@ CLI.effect(
             ],
             evaluations: {
                 result: {
-                    schemas: {result: Schema.Finite, expected: Schema.Finite},
+                    schemas: {actual: Schema.Finite, expected: Schema.Finite},
                     evaluate: (output, expected) =>
                         Effect.succeed({
-                            result: output,
+                            actual: output,
                             expected,
                             label: classify(output, expected),
                         }),
@@ -49,7 +49,7 @@ CLI.effect(
             },
             program: myFunction,
         },
-        dbPath: 'with-cli-simple.db',
+        snapshotPath: 'with-cli-simple.db',
         concurrency: 1,
     },
     // Args can be provided in memory to drive the CLI.

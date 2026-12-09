@@ -22,10 +22,10 @@ CLI.run({
         ],
         evaluations: {
             result: {
-                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                schemas: {actual: Schema.Finite, expected: Schema.Finite},
                 evaluate: (output, expected) =>
                     Effect.succeed({
-                        result: output,
+                        actual: output,
                         expected,
                         label: classify(output, expected),
                     }),
@@ -34,6 +34,6 @@ CLI.run({
         },
         program: (input: number) => Effect.promise(() => myFunction(input)),
     },
-    dbPath: 'with-cli-simple.db',
+    snapshotPath: 'with-cli-simple.db',
     concurrency: 1,
 });

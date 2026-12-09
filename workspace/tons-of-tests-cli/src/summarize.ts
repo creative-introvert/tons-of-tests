@@ -42,7 +42,7 @@ export const summarize = <
                             mode: 'summarize',
                         });
                         yield* Console.log(
-                            `${report.run.name} / ${variant} (${report.source})`,
+                            `${report.run.suite} / ${variant} (${report.source})`,
                         );
                         if (report.count === 0) {
                             yield* Console.log('NO TEST RESULTS VISIBLE');
@@ -53,7 +53,7 @@ export const summarize = <
                             );
                         }
                         yield* Console.log(
-                            `\n${PT.Show.stats({summaries: report.after, displayConfig: config.displayConfig})}`,
+                            `\n${PT.Show.stats({stats: report.toStats, displayConfig: config.displayConfig})}`,
                         );
                     }).pipe(Effect.scoped);
                 }

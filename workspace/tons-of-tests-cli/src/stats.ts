@@ -16,7 +16,7 @@ import {
     matchesFilters,
     requireEvaluations,
     RunReference,
-    selectSummaries,
+    selectStats,
     variant,
     type ResultFilters,
 } from './common.js';
@@ -37,7 +37,7 @@ const RunReferences = Schema.String.pipe(
     ),
 );
 
-export const summarizeRuns = Effect.fn('Stats.runs')(function* <
+export const collectRunStats = Effect.fn('Stats.runs')(function* <
     I,
     O,
     T,
@@ -61,26 +61,23 @@ export const summarizeRuns = Effect.fn('Stats.runs')(function* <
         testSuite.variants === undefined
             ? ['default']
             : Object.keys(testSuite.variants);
-    const summarize = (
+    const computeStats = (
         run: PT.TestRepository.TestRun,
-        source: PT.Show.RunSummary['source'],
+        source: PT.Show.RunStats['source'],
     ) =>
-        PT.Test.summarizeRun({
+        PT.Test.computeRunStats({
             run,
             suite,
             predicate: result => matchesFilters(result, filters),
         }).pipe(
-            Effect.map((summaries): PT.Show.RunSummary => ({
-                name: run.name,
+            Effect.map((stats): PT.Show.RunStats => ({
+                suite: run.suite,
                 variant: run.variant,
                 source,
-                retired: !configured.includes(run.variant),
-                summary: Option.some({
+                removed: !configured.includes(run.variant),
+                stats: Option.some({
                     run,
-                    evaluations: selectSummaries(
-                        summaries,
-                        filters.evaluations,
-                    ),
+                    evaluations: selectStats(stats, filters.evaluations),
                 }),
             })),
         );
@@ -89,7 +86,7 @@ export const summarizeRuns = Effect.fn('Stats.runs')(function* <
             references,
             reference =>
                 Effect.flatMap(resolveRun(testSuite.name, reference), run =>
-                    summarize(run, 'snapshot'),
+                    computeStats(run, 'snapshot'),
                 ),
             {concurrency: 1},
         );
@@ -104,7 +101,7 @@ export const summarizeRuns = Effect.fn('Stats.runs')(function* <
                     cached,
                     variant,
                 });
-                return yield* summarize(selected.run, selected.source);
+                return yield* computeStats(selected.run, selected.source);
             }),
         {concurrency: 1},
     );
@@ -120,7 +117,7 @@ export const stats = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
             cached: Flag.Boolean('cached').pipe(
                 Flag.optional,
                 Flag.withDescription(
-                    'Reuse each variant’s latest cached attempt if complete, even after code changes. Rerun missing, running, or failed attempts.',
+                    'Reuse each variant’s latest cached run if complete, even after code changes. Rerun missing, running, or failed cached runs.',
                 ),
             ),
             runs: Flag.String('runs').pipe(
@@ -147,7 +144,7 @@ export const stats = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
                             '--runs cannot be combined with --variant or --cached.',
                     });
                 }
-                const summaries = yield* summarizeRuns<I, O, T, V, S>({
+                const stats = yield* collectRunStats<I, O, T, V, S>({
                     config,
                     references: Option.getOrUndefined(runs),
                     variant: Option.getOrUndefined(variant),
@@ -156,11 +153,11 @@ export const stats = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
                 });
                 const stdio = yield* Stdio.Stdio;
                 yield* Stream.succeed(
-                    `${PT.Show.runSummaries({summaries, displayConfig: config.displayConfig})}\n`,
+                    `${PT.Show.runStats({stats, displayConfig: config.displayConfig})}\n`,
                 ).pipe(Stream.run(stdio.stdout()));
             }),
     ).pipe(
         Command.withDescription(
-            'Run all configured variants and show one row per evaluation per variant, with each evaluation’s aggregates over all filtered results. Use --cached to reuse results, or --runs to read committed snapshots without running programs.',
+            'Run all configured variants and show one row per evaluation per variant, with each evaluation’s aggregates over all filtered results. Use --cached to reuse results, or --runs to read snapshots without running programs.',
         ),
     );

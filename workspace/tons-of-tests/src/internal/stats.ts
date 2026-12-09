@@ -2,8 +2,8 @@ import colors from 'ansi-colors';
 import {Option} from 'effect';
 
 import type {DisplayConfig} from '../DisplayConfig.js';
-import type {RunSummary} from '../Show.js';
-import type {EvaluationSummary} from '../Test.js';
+import type {RunStats} from '../Show.js';
+import type {EvaluationStats} from '../Test.js';
 import {
     colorChange,
     showBorder,
@@ -52,12 +52,10 @@ const showTable = (
  * Aggregate names by first appearance: evaluations in declared order, and each
  * evaluation's aggregates in declared order.
  */
-const aggregateNames = (
-    summaries: ReadonlyArray<EvaluationSummary>,
-): string[] => [
+const aggregateNames = (stats: ReadonlyArray<EvaluationStats>): string[] => [
     ...new Set(
-        summaries.flatMap(summary =>
-            summary.aggregates.map(aggregate => aggregate.name),
+        stats.flatMap(evaluation =>
+            evaluation.aggregates.map(aggregate => aggregate.name),
         ),
     ),
 ];
@@ -65,10 +63,10 @@ const aggregateNames = (
 /** Empty when the evaluation has no aggregate of that name, `-` for `None`. */
 const aggregateCells = (
     names: ReadonlyArray<string>,
-    summary: EvaluationSummary,
+    stats: EvaluationStats,
 ): string[] =>
     names.map(name => {
-        const aggregate = summary.aggregates.find(
+        const aggregate = stats.aggregates.find(
             aggregate => aggregate.name === name,
         );
         return aggregate === undefined
@@ -81,41 +79,41 @@ const aggregateCells = (
 
 /** One row per evaluation of one run. */
 export const showStats = ({
-    summaries,
+    stats,
     displayConfig,
 }: {
-    summaries: ReadonlyArray<EvaluationSummary>;
+    stats: ReadonlyArray<EvaluationStats>;
     displayConfig?: Partial<DisplayConfig> | undefined;
 }): string => {
-    const names = aggregateNames(summaries);
+    const names = aggregateNames(stats);
     return showTable(
         displayConfig,
         'STATS',
         ['evaluation', 'cases', ...names],
-        summaries.map(summary => [
-            summary.evaluation,
-            String(summary.cases),
-            ...aggregateCells(names, summary),
+        stats.map(evaluation => [
+            evaluation.evaluation,
+            String(evaluation.cases),
+            ...aggregateCells(names, evaluation),
         ]),
     );
 };
 
 /** One row per evaluation per run. A variant without a baseline gets one row of `-`. */
-export const showRunSummaries = ({
-    summaries,
+export const showRunStats = ({
+    stats: runs,
     displayConfig,
 }: {
-    summaries: ReadonlyArray<RunSummary>;
+    stats: ReadonlyArray<RunStats>;
     displayConfig?: Partial<DisplayConfig> | undefined;
 }): string => {
     const names = aggregateNames(
-        summaries.flatMap(({summary}) =>
-            Option.isSome(summary) ? summary.value.evaluations : [],
+        runs.flatMap(({stats}) =>
+            Option.isSome(stats) ? stats.value.evaluations : [],
         ),
     );
     return showTable(
         displayConfig,
-        'RUN STATISTICS',
+        'STATS',
         [
             'suite',
             'variant',
@@ -126,15 +124,15 @@ export const showRunSummaries = ({
             'cases',
             ...names,
         ],
-        summaries.flatMap(({name, variant, source, retired, summary}) => {
+        runs.flatMap(({suite, variant, source, removed, stats}) => {
             const status = [
-                ...(retired ? ['retired'] : []),
-                ...(Option.isNone(summary) ? ['no baseline'] : []),
+                ...(removed ? ['removed'] : []),
+                ...(Option.isNone(stats) ? ['no baseline'] : []),
             ].join(', ');
-            if (Option.isNone(summary)) {
+            if (Option.isNone(stats)) {
                 return [
                     [
-                        name,
+                        suite,
                         variant,
                         '-',
                         source,
@@ -145,9 +143,9 @@ export const showRunSummaries = ({
                     ],
                 ];
             }
-            const {run, evaluations} = summary.value;
+            const {run, evaluations} = stats.value;
             return evaluations.map(evaluation => [
-                name,
+                suite,
                 variant,
                 run.store === 'snapshot' ? `run:${run.id}` : '-',
                 source,
@@ -161,33 +159,33 @@ export const showRunSummaries = ({
 };
 
 /**
- * One row per aggregate of each evaluation in `after`. `Δ` is `after - before`,
+ * One row per aggregate of each evaluation in `to`. `Δ` is `to - from`,
  * colored by the aggregate's valence. A missing side shows `-`, and so does `Δ`.
  */
 export const showDiffStats = ({
-    before,
-    after,
+    from,
+    to,
     displayConfig,
 }: {
-    before: Option.Option<ReadonlyArray<EvaluationSummary>>;
-    after: ReadonlyArray<EvaluationSummary>;
+    from: Option.Option<ReadonlyArray<EvaluationStats>>;
+    to: ReadonlyArray<EvaluationStats>;
     displayConfig?: Partial<DisplayConfig> | undefined;
 }): string => {
     const cfg = {...makeDefault(), ...displayConfig};
     return showTable(
         displayConfig,
-        'DIFF',
-        ['evaluation', 'aggregate', 'before', 'after', 'Δ'],
-        after.flatMap(summary => {
-            const previous = Option.flatMap(before, summaries =>
+        'STATS',
+        ['evaluation', 'aggregate', 'from', 'to', 'Δ'],
+        to.flatMap(toStats => {
+            const fromStats = Option.flatMap(from, stats =>
                 Option.fromNullishOr(
-                    summaries.find(
-                        ({evaluation}) => evaluation === summary.evaluation,
+                    stats.find(
+                        ({evaluation}) => evaluation === toStats.evaluation,
                     ),
                 ),
             );
-            return summary.aggregates.map(aggregate => {
-                const beforeValue = Option.flatMap(previous, ({aggregates}) =>
+            return toStats.aggregates.map(aggregate => {
+                const fromValue = Option.flatMap(fromStats, ({aggregates}) =>
                     Option.flatMap(
                         Option.fromNullishOr(
                             aggregates.find(
@@ -203,13 +201,13 @@ export const showDiffStats = ({
                 });
                 const delta = Option.zipWith(
                     aggregate.value,
-                    beforeValue,
+                    fromValue,
                     (a, b) => a - b,
                 );
                 return [
-                    summary.evaluation,
+                    toStats.evaluation,
                     aggregate.name,
-                    show(beforeValue),
+                    show(fromValue),
                     show(aggregate.value),
                     Option.match(delta, {
                         onNone: () => '-',

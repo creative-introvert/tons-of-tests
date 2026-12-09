@@ -5,7 +5,7 @@ import {Effect, Option, Schema, SchemaTransformation} from 'effect';
 export const cached = Flag.Boolean('cached').pipe(
     Flag.withDefault(false),
     Flag.withDescription(
-        'Reuse each variant’s latest cached attempt if complete, even after code changes. Rerun missing, running, or failed attempts.',
+        'Reuse each variant’s latest cached run if complete, even after code changes. Rerun missing, running, or failed cached runs.',
     ),
 );
 
@@ -30,7 +30,7 @@ const ExactRunReference = Schema.String.check(
         value =>
             /^run:[1-9]\d*$/.test(value) &&
             Number.isSafeInteger(Number(value.slice(4))),
-        {message: 'Use run:<positive integer> for a committed snapshot.'},
+        {message: 'Use run:<positive integer> for a snapshot.'},
     ),
 ).pipe(
     Schema.decodeTo(
@@ -65,7 +65,7 @@ export const exactRun = Flag.String('run').pipe(
     Flag.withSchema(ExactRunReference),
     Flag.optional,
     Flag.withDescription(
-        'Restore a committed snapshot from this suite as its variant’s baseline, for example run:17. Cannot be combined with --variant.',
+        'Restore a snapshot from this suite as its variant’s baseline, for example run:17. Cannot be combined with --variant.',
     ),
 );
 
@@ -100,7 +100,7 @@ const evaluations = Flag.String('evaluations').pipe(
     Flag.withSchema(CommaSeparatedStringsSchema),
     Flag.optional,
     Flag.withDescription(
-        'Show results and summaries of the listed evaluations only (comma-separated).',
+        'Show results and stats of the listed evaluations only (comma-separated).',
     ),
 );
 const orTags = Flag.String('tags').pipe(
@@ -175,13 +175,13 @@ export const requireEvaluations = (
           );
 };
 
-/** Keeps the summaries of the evaluations that `--evaluations` selects. */
-export const selectSummaries = (
-    summaries: ReadonlyArray<PT.Test.EvaluationSummary>,
+/** Keeps the stats of the evaluations that `--evaluations` selects. */
+export const selectStats = (
+    stats: ReadonlyArray<PT.Test.EvaluationStats>,
     evaluations: Option.Option<readonly string[]> = Option.none(),
-): ReadonlyArray<PT.Test.EvaluationSummary> =>
+): ReadonlyArray<PT.Test.EvaluationStats> =>
     Option.isNone(evaluations)
-        ? summaries
-        : summaries.filter(summary =>
-              evaluations.value.includes(summary.evaluation),
+        ? stats
+        : stats.filter(({evaluation}) =>
+              evaluations.value.includes(evaluation),
           );

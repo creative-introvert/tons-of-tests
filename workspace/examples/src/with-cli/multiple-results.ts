@@ -17,10 +17,10 @@ const classify = Classify.makeClassify({isEqual: Schema.toEquivalence(Field)});
 const evaluateField = (
     field: keyof Bant,
 ): Test.Evaluation<Bant, Bant, string | null, string | null> => ({
-    schemas: {result: Field, expected: Field},
+    schemas: {actual: Field, expected: Field},
     evaluate: (output, expected) =>
         Effect.succeed({
-            result: output[field],
+            actual: output[field],
             expected: expected[field],
             label: classify(output[field], expected[field]),
         }),
@@ -62,5 +62,5 @@ CLI.run({
             timeline: evaluateField('timeline'),
         },
     },
-    dbPath: 'with-cli-multiple-results.db',
+    snapshotPath: 'with-cli-multiple-results.db',
 });

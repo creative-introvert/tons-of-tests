@@ -7,10 +7,10 @@ const location = {
     field: Schema.Literals([
         'testCase.input',
         'testCase.expected',
-        'evaluation.result',
+        'evaluation.actual',
         'evaluation.expected',
         'evaluation.label',
-        'evaluation.score',
+        'evaluation.measure',
     ]),
 };
 

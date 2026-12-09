@@ -2,7 +2,7 @@ import {
     Aggregate,
     Classify,
     Label,
-    Score,
+    Measure,
     Valence,
 } from '@creative-introvert/tons-of-tests';
 import * as CLI from '@creative-introvert/tons-of-tests-cli';
@@ -33,10 +33,10 @@ const estimatePerson = (description: string): Effect.Effect<Person> =>
 const rootMeanSquare = Aggregate.make({
     name: 'rms',
     initial: () => ({sumSq: 0, n: 0}),
-    step: (state, {score}) =>
-        score === undefined
+    step: (state, {measure}) =>
+        measure === undefined
             ? state
-            : {sumSq: state.sumSq + score ** 2, n: state.n + 1},
+            : {sumSq: state.sumSq + measure ** 2, n: state.n + 1},
     finish: ({sumSq, n}) =>
         n === 0 ? Option.none() : Option.some(Math.sqrt(sumSq / n)),
 });
@@ -66,37 +66,37 @@ CLI.run({
         // Reports filter by them, e.g. `--evaluations ageError`.
         evaluations: {
             ageError: {
-                schemas: {result: Schema.Finite, expected: Schema.Finite},
-                // A higher score is worse.
+                schemas: {actual: Schema.Finite, expected: Schema.Finite},
+                // A higher measure is worse.
                 valence: Valence.NEGATIVE,
                 evaluate: (output, expected) =>
                     Effect.succeed({
-                        result: output.age,
+                        actual: output.age,
                         expected: expected.age,
                         label:
                             Math.abs(output.age - expected.age) <= 2
                                 ? 'TP'
                                 : 'FP',
                         // Optional. Must be finite, and doesn't go through the schemas.
-                        score: Math.abs(output.age - expected.age),
+                        measure: Math.abs(output.age - expected.age),
                     }),
                 aggregates: [
-                    Score.median(),
-                    Score.percentile({p: 95}),
-                    Score.percentile({p: 99, name: 'worst 1%'}),
-                    Score.count(),
+                    Measure.median(),
+                    Measure.percentile({p: 95}),
+                    Measure.percentile({p: 99, name: 'worst 1%'}),
+                    Measure.count(),
                     Classify.precision(),
                     rootMeanSquare,
                 ],
             },
             occupationMatch: {
                 schemas: {
-                    result: Schema.NullOr(Schema.String),
+                    actual: Schema.NullOr(Schema.String),
                     expected: Schema.NullOr(Schema.String),
                 },
                 evaluate: (output, expected) =>
                     Effect.succeed({
-                        result: output.occupation,
+                        actual: output.occupation,
                         expected: expected.occupation,
                         // Custom labels sit next to the confusion labels.
                         label:
@@ -118,5 +118,5 @@ CLI.run({
             },
         },
     },
-    dbPath: 'estimate-person.db',
+    snapshotPath: 'estimate-person.db',
 });

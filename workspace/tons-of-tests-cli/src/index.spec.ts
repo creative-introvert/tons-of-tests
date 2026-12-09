@@ -20,10 +20,10 @@ const numberSchemas = {
 /** Compares the whole number, as the suites did before evaluations. */
 const evaluations = {
     result: {
-        schemas: {result: Schema.Finite, expected: Schema.Finite},
+        schemas: {actual: Schema.Finite, expected: Schema.Finite},
         evaluate: (output: number, expected: number) =>
             Effect.succeed({
-                result: output,
+                actual: output,
                 expected,
                 label: output === expected ? 'TP' : 'FP',
             }),
@@ -65,7 +65,7 @@ t.describe('CLI.effect', () => {
         Effect.gen(function* () {
             const hits = yield* Ref.make(0);
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 cachePath: ':memory:',
                 testSuite: {
                     name: 'cli-effect-deps',
@@ -131,7 +131,7 @@ t.describe('CLI.effect', () => {
                 isEqual: Schema.toEquivalence(Schema.Finite),
             });
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 cachePath: ':memory:',
                 testSuite: {
                     name: 'cli-result-filters',
@@ -155,7 +155,7 @@ t.describe('CLI.effect', () => {
                             field,
                             {
                                 schemas: {
-                                    result: Schema.Finite,
+                                    actual: Schema.Finite,
                                     expected: Schema.Finite,
                                 },
                                 evaluate: (
@@ -163,7 +163,7 @@ t.describe('CLI.effect', () => {
                                     target: typeof expected,
                                 ) =>
                                     Effect.succeed({
-                                        result: output[field],
+                                        actual: output[field],
                                         expected: target[field],
                                         label: classify(
                                             output[field],
@@ -201,7 +201,7 @@ t.describe('CLI.effect', () => {
     ])('$description', ({args}) =>
         Effect.gen(function* () {
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 cachePath: ':memory:',
                 testSuite: {
                     name: 'cli-effect-diff-non-empty',
@@ -225,7 +225,7 @@ t.describe('CLI.effect', () => {
         Effect.gen(function* () {
             const hits = yield* Ref.make(0);
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 cachePath: ':memory:',
                 testSuite: {
                     name: 'invalid-cli-labels',
@@ -252,7 +252,7 @@ t.it.effect(
             const fs = yield* FileSystem.FileSystem;
             const directory = yield* fs.makeTempDirectoryScoped();
             const config = {
-                dbPath: `${directory}/baselines.db`,
+                snapshotPath: `${directory}/baselines.db`,
                 cachePath: `${directory}/cache.sqlite`,
                 testSuite: {
                     name: 'baseline-helper',
@@ -268,7 +268,7 @@ t.it.effect(
             const before = yield* Effect.promise(() =>
                 getBaselineRun(config, 'A'),
             );
-            t.expect(yield* fs.exists(config.dbPath)).toBe(false);
+            t.expect(yield* fs.exists(config.snapshotPath)).toBe(false);
             yield* cliEffect(config, [
                 'node',
                 'suite',
@@ -294,7 +294,7 @@ t.it.effect(
                 other,
                 selected: after && {
                     id: after.id,
-                    name: after.name,
+                    suite: after.suite,
                     variant: after.variant,
                     state: after.state,
                 },
@@ -303,7 +303,7 @@ t.it.effect(
                 other: null,
                 selected: {
                     id: 1,
-                    name: 'baseline-helper',
+                    suite: 'baseline-helper',
                     variant: 'A',
                     state: 'Complete',
                 },
@@ -322,26 +322,27 @@ t.it.effect.each([
     Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const directory = yield* fs.makeTempDirectoryScoped();
-        const dbPath = `${directory}/snapshot.sqlite`;
+        const snapshotPath = `${directory}/snapshot.sqlite`;
         const saved = 'The snapshot must remain unchanged.';
-        if (alias !== 'dangling link') yield* fs.writeFileString(dbPath, saved);
-        let cachePath = dbPath;
+        if (alias !== 'dangling link')
+            yield* fs.writeFileString(snapshotPath, saved);
+        let cachePath = snapshotPath;
         if (alias === 'normalized path')
             cachePath = `${directory}/nested/../snapshot.sqlite`;
         if (alias === 'symbolic link' || alias === 'dangling link') {
             cachePath = `${directory}/alias.sqlite`;
-            yield* fs.symlink(dbPath, cachePath);
+            yield* fs.symlink(snapshotPath, cachePath);
         }
         if (alias === 'hard link') {
             cachePath = `${directory}/alias.sqlite`;
-            yield* fs.link(dbPath, cachePath);
+            yield* fs.link(snapshotPath, cachePath);
         }
         if (alias === 'directory link') {
             yield* fs.symlink(directory, `${directory}/alias`);
             cachePath = `${directory}/alias/snapshot.sqlite`;
         }
         const config = {
-            dbPath,
+            snapshotPath,
             cachePath,
             testSuite: {
                 name: 'same-file',
@@ -360,10 +361,10 @@ t.it.effect.each([
         t.expect(error._tag).toBe('RepositoryPathConflict');
         t.expect(
             alias === 'dangling link'
-                ? yield* fs.exists(dbPath)
-                : yield* fs.readFileString(dbPath),
+                ? yield* fs.exists(snapshotPath)
+                : yield* fs.readFileString(snapshotPath),
         ).toEqual(alias === 'dangling link' ? false : saved);
-        t.expect(yield* fs.exists(`${dbPath}-wal`)).toBe(false);
+        t.expect(yield* fs.exists(`${snapshotPath}-wal`)).toBe(false);
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -373,7 +374,7 @@ t.it.effect('isolates snapshot paths and suites within one cache file', () =>
         const directory = yield* fs.makeTempDirectoryScoped();
         const executions: string[] = [];
         const configure = (snapshot: string, name: string, result: number) => ({
-            dbPath: `${directory}/${snapshot}.sqlite`,
+            snapshotPath: `${directory}/${snapshot}.sqlite`,
             cachePath: `${directory}/shared-cache.sqlite`,
             testSuite: {
                 name,
@@ -406,7 +407,7 @@ t.it.effect('isolates snapshot paths and suites within one cache file', () =>
             const result = yield* Effect.gen(function* () {
                 const repository = yield* PT.TestRepository.TestRepository;
                 const run = yield* repository.getLatestTestRun({
-                    name: config.testSuite.name,
+                    suite: config.testSuite.name,
                     variant: 'default',
                 });
                 return yield* repository
@@ -416,8 +417,8 @@ t.it.effect('isolates snapshot paths and suites within one cache file', () =>
                     )
                     .pipe(Stream.runCollect);
             }).pipe(Effect.provide(buildLayer(config)));
-            results.push(result.map(row => row.result));
-            t.expect(yield* fs.exists(config.dbPath)).toBe(false);
+            results.push(result.map(row => row.actual));
+            t.expect(yield* fs.exists(config.snapshotPath)).toBe(false);
         }
         t.expect({executions, results}).toEqual({
             executions: ['first/suite', 'second/suite', 'first/other-suite'],
@@ -476,7 +477,7 @@ t.it(
     'preserves all program, case-stream, and evaluate channels in inline CLI suites',
     () => {
         const annotated: Config<number, number, number> = {
-            dbPath: ':memory:',
+            snapshotPath: ':memory:',
             cachePath: ':memory:',
             testSuite: {
                 name: 'annotated',
@@ -492,7 +493,7 @@ t.it(
         >().toEqualTypeOf<never>();
         const defaultVariants = cliEffect(
             {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 cachePath: ':memory:',
                 testSuite: {
                     name: 'typed-default-variants',
@@ -505,7 +506,7 @@ t.it(
             ['node', 'suite', 'summarize', '--variant', 'A'],
         );
         const customVariants = cliEffect({
-            dbPath: ':memory:',
+            snapshotPath: ':memory:',
             cachePath: ':memory:',
             testSuite: {
                 name: 'typed-custom-variants',
@@ -534,7 +535,7 @@ t.it(
                 evaluations: {
                     judged: {
                         schemas: {
-                            result: Schema.Finite,
+                            actual: Schema.Finite,
                             expected: Schema.Finite,
                         },
                         evaluate: (output, expected) =>
@@ -543,19 +544,19 @@ t.it(
                                 if (judge.value < 0)
                                     return yield* Effect.fail(failureJudge);
                                 return {
-                                    result: output.read(),
+                                    actual: output.read(),
                                     expected,
                                     label: 'TP',
-                                    score: judge.value,
+                                    measure: judge.value,
                                 };
                             }),
-                        aggregates: [PT.Score.mean()],
+                        aggregates: [PT.Measure.mean()],
                     },
                 },
             },
         });
         const defaultSingle = cliEffect({
-            dbPath: ':memory:',
+            snapshotPath: ':memory:',
             cachePath: ':memory:',
             testSuite: {
                 name: 'typed-default-single',
@@ -566,7 +567,7 @@ t.it(
             },
         });
         const customSingle = cliEffect({
-            dbPath: ':memory:',
+            snapshotPath: ':memory:',
             cachePath: ':memory:',
             testSuite: {
                 name: 'typed-custom-single',
@@ -577,12 +578,12 @@ t.it(
                 evaluations: {
                     answer: {
                         schemas: {
-                            result: Schema.Finite,
+                            actual: Schema.Finite,
                             expected: Schema.Finite,
                         },
                         evaluate: (output, expected) =>
                             Effect.succeed({
-                                result: output.answer,
+                                actual: output.answer,
                                 expected,
                                 label: 'TP',
                             }),
@@ -592,7 +593,7 @@ t.it(
             },
         });
         const emptyDefault = cliEffect({
-            dbPath: ':memory:',
+            snapshotPath: ':memory:',
             cachePath: ':memory:',
             testSuite: {
                 name: 'typed-empty-default',
@@ -603,7 +604,7 @@ t.it(
             },
         });
         const emptyCustom = cliEffect({
-            dbPath: ':memory:',
+            snapshotPath: ':memory:',
             cachePath: ':memory:',
             testSuite: {
                 name: 'typed-empty-custom',
@@ -613,12 +614,12 @@ t.it(
                 evaluations: {
                     answer: {
                         schemas: {
-                            result: Schema.Finite,
+                            actual: Schema.Finite,
                             expected: Schema.Finite,
                         },
                         evaluate: (output: number, expected) =>
                             Effect.succeed({
-                                result: output,
+                                actual: output,
                                 expected,
                                 label: 'TP',
                             }),

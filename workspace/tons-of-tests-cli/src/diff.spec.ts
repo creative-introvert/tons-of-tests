@@ -17,7 +17,7 @@ import {_commit} from './commit.js';
 import {diff as diffCommand} from './diff.js';
 import {prepareReport} from './test-run.js';
 import {effectNoDeps} from './index.js';
-import {summarizeRuns} from './stats.js';
+import {collectRunStats} from './stats.js';
 
 const services = Layer.mergeAll(
     PT.TestRepository.TestRepository.TestLayer,
@@ -32,10 +32,10 @@ const evaluation = (
         output === expected ? 'TP' : 'FP',
     target: (expected: number) => number = expected => expected,
 ) => ({
-    schemas: {result: Schema.Finite, expected: Schema.Finite},
+    schemas: {actual: Schema.Finite, expected: Schema.Finite},
     evaluate: (output: number, expected: number) =>
         Effect.succeed({
-            result: output,
+            actual: output,
             expected: target(expected),
             label: label(output, expected),
         }),
@@ -45,7 +45,7 @@ const evaluation = (
     ] as const,
 });
 /** Summaries as plain values; `format` functions don't compare by value. */
-const view = (summaries: ReadonlyArray<PT.Test.EvaluationSummary>) =>
+const view = (summaries: ReadonlyArray<PT.Test.EvaluationStats>) =>
     summaries.map(({evaluation, cases, aggregates}) => ({
         evaluation,
         cases,
@@ -62,7 +62,7 @@ const counts = (cases: number, TP: number, FP: number) => ({
     aggregates: {'count:TP': TP, 'count:FP': FP},
 });
 const config = {
-    dbPath: ':memory:',
+    snapshotPath: ':memory:',
     testSuite: {
         name: 'diff',
         schemas: {
@@ -126,8 +126,8 @@ it.effect.each([
             });
             expect({
                 count: report.count,
-                after: view(report.after),
-                before: Option.map(report.before, view),
+                after: view(report.toStats),
+                before: Option.map(report.fromStats, view),
             }).toEqual({
                 count,
                 after: [after],
@@ -142,7 +142,7 @@ it.effect('an empty committed baseline is still a baseline', () =>
     Effect.gen(function* () {
         const repository = yield* PT.TestRepository.TestRepository;
         const {run} = yield* repository.withTestRun(
-            {name: config.testSuite.name, variant: 'default'},
+            {suite: config.testSuite.name, variant: 'default'},
             () => Effect.void,
         );
         yield* repository.commitTestRuns([run]);
@@ -153,7 +153,7 @@ it.effect('an empty committed baseline is still a baseline', () =>
         });
         expect({
             count: report.count,
-            before: Option.map(report.before, view),
+            before: Option.map(report.fromStats, view),
         }).toEqual({count: 2, before: Option.some([counts(0, 0, 0)])});
     }).pipe(Effect.scoped, Effect.provide(services)),
 );
@@ -303,8 +303,8 @@ it.effect(
             });
             expect({
                 count: report.count,
-                after: view(report.after),
-                before: Option.map(report.before, view),
+                after: view(report.toStats),
+                before: Option.map(report.fromStats, view),
             }).toEqual({
                 count: 1,
                 after: [counts(1, 0, 1)],
@@ -321,8 +321,8 @@ it.effect(
             const last = PT.Aggregate.make({
                 name: 'last',
                 initial: () => Option.none<number>(),
-                step: (state, {score}) =>
-                    score === undefined ? state : Option.some(score),
+                step: (state, {measure}) =>
+                    measure === undefined ? state : Option.some(measure),
                 finish: state => state,
             });
             const base = {
@@ -334,10 +334,10 @@ it.effect(
                             ...evaluation(),
                             evaluate: (output: number, expected: number) =>
                                 Effect.succeed({
-                                    result: output,
+                                    actual: output,
                                     expected,
                                     label: 'TP',
-                                    score: output - 1,
+                                    measure: output - 1,
                                 }),
                             aggregates: [last] as const,
                         },
@@ -361,16 +361,16 @@ it.effect(
                 },
                 cached: false,
             });
-            const [stats] = yield* summarizeRuns({
+            const [stats] = yield* collectRunStats({
                 config: base,
                 references: [{_tag: 'Baseline', variant: 'default'}],
             });
             const lastOf = (
-                summaries: ReadonlyArray<PT.Test.EvaluationSummary>,
+                summaries: ReadonlyArray<PT.Test.EvaluationStats>,
             ) => view(summaries)[0].aggregates;
             expect({
-                diff: Option.map(report.before, lastOf),
-                stats: Option.map(stats.summary, ({evaluations}) =>
+                diff: Option.map(report.fromStats, lastOf),
+                stats: Option.map(stats.stats, ({evaluations}) =>
                     lastOf(evaluations),
                 ),
             }).toEqual({
@@ -389,13 +389,13 @@ it.effect(
                 ...evaluation(),
                 evaluate: (output: typeof expected, target: typeof expected) =>
                     Effect.succeed({
-                        result: output[key],
+                        actual: output[key],
                         expected: target[key],
                         label: output[key] === target[key] ? 'TP' : 'FP',
                     }),
             });
             const base = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'grouped-diff',
                     schemas: {
@@ -456,10 +456,10 @@ it.effect(
             ];
             expect({
                 visible: report.count,
-                after: view(report.after),
-                before: Option.map(report.before, view),
+                after: view(report.toStats),
+                before: Option.map(report.fromStats, view),
                 cachedCount: cache.count,
-                cachedAfter: view(cachedDiff.after),
+                cachedAfter: view(cachedDiff.toStats),
                 cachedOutput: yield* cachedDiff.chunks.pipe(Stream.runCollect),
             }).toEqual({
                 visible: 1,
@@ -525,8 +525,8 @@ it.effect(
             expect({
                 count: report.count,
                 changed: output.match(/\bchanged\b/g)?.length,
-                after: view(report.after),
-                before: Option.map(report.before, view),
+                after: view(report.toStats),
+                before: Option.map(report.fromStats, view),
             }).toEqual({
                 count: 1,
                 changed: 1,
@@ -618,11 +618,11 @@ it.effect(
                 external.run,
             ]);
             const before = yield* repository.listTestRuns({
-                name: config.testSuite.name,
+                suite: config.testSuite.name,
                 limit: 100,
             });
             const otherBefore = yield* repository.listTestRuns({
-                name: 'other-suite',
+                suite: 'other-suite',
                 limit: 100,
             });
             for (const references of [
@@ -660,10 +660,10 @@ it.effect(
                     error._tag === 'DiffNonEmpty' ? error.count : error._tag,
                 ).toBe(1);
                 expect(output.join('')).toContain(
-                    `from: ${savedOld.name} / ${savedOld.variant} / run:${savedOld.id}`,
+                    `from: ${savedOld.suite} / ${savedOld.variant} / run:${savedOld.id}`,
                 );
                 expect(output.join('')).toContain(
-                    `to: ${references.selected.name} / ${references.selected.variant} / run:${references.selected.id}`,
+                    `to: ${references.selected.suite} / ${references.selected.variant} / run:${references.selected.id}`,
                 );
                 expect(output.join('')).toContain('removed');
             }
@@ -680,11 +680,11 @@ it.effect(
             expect({
                 calls,
                 runs: yield* repository.listTestRuns({
-                    name: config.testSuite.name,
+                    suite: config.testSuite.name,
                     limit: 100,
                 }),
                 other: yield* repository.listTestRuns({
-                    name: 'other-suite',
+                    suite: 'other-suite',
                     limit: 100,
                 }),
             }).toEqual({calls: 8, runs: before, other: otherBefore});
@@ -731,7 +731,7 @@ it.effect.each([
             tag: error._tag,
             calls,
             runs: yield* repository.listTestRuns({
-                name: selected.testSuite.name,
+                suite: selected.testSuite.name,
                 limit: 100,
             }),
         }).toEqual({tag, calls: 0, runs: []});
@@ -849,9 +849,9 @@ it.effect(
             expect(
                 reports.map(report => ({
                     count: report.count,
-                    after: report.after[0].cases,
+                    after: report.toStats[0].cases,
                     before: Option.map(
-                        report.before,
+                        report.fromStats,
                         ([summary]) => summary.cases,
                     ),
                 })),

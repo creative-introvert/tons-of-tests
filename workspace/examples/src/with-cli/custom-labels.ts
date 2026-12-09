@@ -26,11 +26,11 @@ const program = (input: string) =>
         ),
     );
 const classify = Classify.makeClassify({
-    isEqual: (result: string, expected: string) => result === expected,
+    isEqual: (actual: string, expected: string) => actual === expected,
 });
 
 CLI.run({
-    dbPath: 'with-cli-custom-labels.db',
+    snapshotPath: 'with-cli-custom-labels.db',
     testSuite: {
         name: 'with-cli-custom-labels',
         testCases: [
@@ -43,10 +43,10 @@ CLI.run({
         },
         evaluations: {
             answer: {
-                schemas: {result: Output, expected: Schema.String},
+                schemas: {actual: Output, expected: Schema.String},
                 evaluate: (output, expected) =>
                     Effect.succeed({
-                        result: output,
+                        actual: output,
                         expected,
                         label:
                             output._tag === 'Timeout'

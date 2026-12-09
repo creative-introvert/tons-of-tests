@@ -51,21 +51,21 @@ export class TestRepositoryStorage extends Context.Service<
 
 export const TestResultStorage = Schema.Struct({
     id: Schema.String,
-    hashTestCase: Schema.String,
+    caseHash: Schema.String,
     evaluation: Schema.String,
     input: Schema.fromJsonString(Schema.Json),
-    result: Schema.fromJsonString(Schema.Json),
+    actual: Schema.fromJsonString(Schema.Json),
     expected: Schema.fromJsonString(Schema.Json),
     label: LabelSchema,
-    score: Schema.NullOr(Schema.Finite),
+    measure: Schema.NullOr(Schema.Finite),
 });
 const StoredResult = Schema.Struct({
     ...TestResultStorage.fields,
     input: Schema.String,
-    result: Schema.String,
+    actual: Schema.String,
     expected: Schema.String,
-    ordering: Schema.Int,
-    evaluationOrdering: Schema.Int,
+    caseIndex: Schema.Int,
+    evaluationIndex: Schema.Int,
     tags: Schema.fromJsonString(Schema.Array(Schema.String)),
 });
 const RawResult = StoredResult.mapFields(fields => ({
@@ -93,7 +93,7 @@ const decodeVariantBaselines = Schema.decodeUnknownEffect(
         Schema.Struct({
             variant: Schema.String,
             id: Schema.NullOr(Schema.Int),
-            name: Schema.NullOr(Schema.String),
+            suite: Schema.NullOr(Schema.String),
             state: Schema.NullOr(Schema.Literal('Complete')),
         }),
     ),
@@ -107,12 +107,12 @@ const openClient = (options: Sqlite.SqliteClient.SqliteClientConfig) =>
         Effect.map(Context.get(SqlClient.SqlClient)),
     );
 
-type PageCursor = Pick<TestResult, 'ordering' | 'id'> & {
-    readonly evaluationOrdering: number;
+type PageCursor = Pick<TestResult, 'caseIndex' | 'id'> & {
+    readonly evaluationIndex: number;
 };
 
 type Options = {
-    readonly dbPath: string;
+    readonly snapshotPath: string;
     readonly cachePath: string;
     readonly snapshotIdentity: string;
 };
@@ -155,9 +155,12 @@ export const makeTestRepository = Effect.fnUntraced(function* (
             }),
         );
 
-    if (options.dbPath !== ':memory:' && options.cachePath !== ':memory:') {
+    if (
+        options.snapshotPath !== ':memory:' &&
+        options.cachePath !== ':memory:'
+    ) {
         const [snapshotFile, cacheFile] = yield* Effect.all([
-            canonicalPath(options.dbPath),
+            canonicalPath(options.snapshotPath),
             canonicalPath(options.cachePath),
         ]);
         const [snapshotInfo, cacheInfo] = yield* Effect.forEach(
@@ -181,7 +184,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
             snapshotInfo.value.ino.value === cacheInfo.value.ino.value;
         if (snapshotFile === cacheFile || sameInode) {
             return yield* new RepositoryPathConflict({
-                snapshotPath: options.dbPath,
+                snapshotPath: options.snapshotPath,
                 cachePath: options.cachePath,
             });
         }
@@ -240,16 +243,16 @@ export const makeTestRepository = Effect.fnUntraced(function* (
     );
 
     const snapshotReader = Effect.gen(function* () {
-        if (options.dbPath === ':memory:')
+        if (options.snapshotPath === ':memory:')
             return yield* Ref.get(snapshotMemory);
-        if (!(yield* fs.exists(options.dbPath)))
+        if (!(yield* fs.exists(options.snapshotPath)))
             return Option.none<SqlClient.SqlClient>();
         const sql = yield* openClient({
-            filename: options.dbPath,
+            filename: options.snapshotPath,
             readonly: true,
             disableWAL: true,
         });
-        yield* checkFormat(sql, 'snapshot', options.dbPath);
+        yield* checkFormat(sql, 'snapshot', options.snapshotPath);
         return Option.some(sql);
     });
 
@@ -266,7 +269,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
 
     const cacheReader = Effect.gen(function* () {
         if (options.cachePath === ':memory:') {
-            // A memory store has one connection. Block writes to attempts while
+            // A memory store has one connection. Block writes to cached runs while
             // readers page through them; temporary statistics remain writable.
             yield* TxReentrantLock.readLock(memoryLock);
             return cache;
@@ -311,23 +314,23 @@ export const makeTestRepository = Effect.fnUntraced(function* (
             : withSnapshot(Option.none<TestRun>(), sql => readRun(sql, run));
 
     const isSameRun = (run: TestRun, found: TestRun) =>
-        found.name === run.name && found.variant === run.variant;
+        found.suite === run.suite && found.variant === run.variant;
 
     /** Explains why the store does not hold `run` as the caller described it. */
     const runMissing = (run: TestRun, found: Option.Option<TestRun>) =>
         run.store === 'cache'
             ? new TestRunReplaced({
-                  testSuiteName: run.name,
+                  suite: run.suite,
                   variant: run.variant,
-                  testRunId: run.id,
+                  runId: run.id,
               })
             : Option.isNone(found)
-              ? new TestRunNotFound({testRunId: run.id, store: run.store})
+              ? new TestRunNotFound({runId: run.id, store: run.store})
               : new TestRunMismatch({
-                    testRunId: run.id,
-                    testSuiteName: run.name,
+                    runId: run.id,
+                    suite: run.suite,
                     variant: run.variant,
-                    foundTestSuiteName: found.value.name,
+                    foundSuite: found.value.suite,
                     foundVariant: found.value.variant,
                 });
 
@@ -351,13 +354,13 @@ export const makeTestRepository = Effect.fnUntraced(function* (
             INSERT INTO ${sql(tables.testResults)} ${sql.insert(
                 A.map(rows, row => ({
                     id: row.id,
-                    hashTestCase: row.hashTestCase,
+                    caseHash: row.caseHash,
                     evaluation: row.evaluation,
                     input: row.input,
-                    result: row.result,
+                    actual: row.actual,
                     expected: row.expected,
                     label: row.label,
-                    score: row.score,
+                    measure: row.measure,
                 })),
             )} ON CONFLICT(id) DO NOTHING;
         `;
@@ -366,13 +369,13 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                 A.map(rows, row => ({
                     testRun: runId,
                     testResult: row.id,
-                    ordering: row.ordering,
-                    evaluationOrdering: row.evaluationOrdering,
+                    caseIndex: row.caseIndex,
+                    evaluationIndex: row.evaluationIndex,
                     tags: row.tags,
                 })),
             )} ON CONFLICT(testRun, testResult) DO UPDATE SET
-                ordering = excluded.ordering,
-                evaluationOrdering = excluded.evaluationOrdering, tags = excluded.tags;
+                caseIndex = excluded.caseIndex,
+                evaluationIndex = excluded.evaluationIndex, tags = excluded.tags;
         `;
     });
 
@@ -384,12 +387,12 @@ export const makeTestRepository = Effect.fnUntraced(function* (
         if (run.store !== 'cache') {
             return yield* Effect.die(
                 new Error(
-                    `${run.name} / ${run.variant}: run ${run.id} is a saved snapshot. Only cached runs in state Running accept results.`,
+                    `${run.suite} / ${run.variant}: run ${run.id} is a snapshot. Only cached runs in state Running accept results.`,
                 ),
             );
         }
-        const codec = makeResultCodec(suite, run.name);
-        const evaluationOrderings = new Map(
+        const codec = makeResultCodec(suite, run.suite);
+        const evaluationIndexes = new Map(
             Object.keys(suite.evaluations).map((name, index) => [name, index]),
         );
         // Fifty rows keep every statement below SQLite's 999-parameter minimum.
@@ -405,12 +408,12 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                     return yield* encodeResult({
                         ...encoded,
                         input: stringifyJson(encoded.input),
-                        result: stringifyJson(encoded.result),
+                        actual: stringifyJson(encoded.actual),
                         expected: stringifyJson(encoded.expected),
-                        score: encoded.score ?? null,
+                        measure: encoded.measure ?? null,
                         // `encode` dies for evaluations the suite does not define.
-                        evaluationOrdering:
-                            evaluationOrderings.get(result.evaluation) ?? -1,
+                        evaluationIndex:
+                            evaluationIndexes.get(result.evaluation) ?? -1,
                     });
                 }),
             );
@@ -420,7 +423,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                     if (saved.state !== 'Running') {
                         return yield* Effect.die(
                             new Error(
-                                `${run.name} / ${run.variant}: cached run ${run.id} is ${saved.state}. Only runs in state Running accept results.`,
+                                `${run.suite} / ${run.variant}: cached run ${run.id} is ${saved.state}. Only runs in state Running accept results.`,
                             ),
                         );
                     }
@@ -434,9 +437,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
         sql: SqlClient.SqlClient,
         runId: number,
         after: PageCursor | undefined,
-        matching?: ReadonlyArray<
-            Pick<TestResult, 'hashTestCase' | 'evaluation'>
-        >,
+        matching?: ReadonlyArray<Pick<TestResult, 'caseHash' | 'evaluation'>>,
         limit = 100,
     ) => {
         const filter =
@@ -447,7 +448,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                   : sql.or(
                         matching.map(
                             match =>
-                                sql`res.hashTestCase = ${match.hashTestCase} AND res.evaluation = ${match.evaluation}`,
+                                sql`res.caseHash = ${match.caseHash} AND res.evaluation = ${match.evaluation}`,
                         ),
                     );
         // CROSS JOIN makes matching batches use the case/evaluation index first.
@@ -456,19 +457,19 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                 ? sql`${sql(tables.testRunResults)} runres JOIN ${sql(tables.testResults)} res ON res.id = runres.testResult`
                 : sql`${sql(tables.testResults)} res CROSS JOIN ${sql(tables.testRunResults)} runres ON res.id = runres.testResult`;
         return sql`
-            SELECT res.id, res.hashTestCase, res.evaluation, runres.ordering,
-                runres.evaluationOrdering, res.input, res.result, res.expected, res.label,
-                res.score, runres.tags
+            SELECT res.id, res.caseHash, res.evaluation, runres.caseIndex,
+                runres.evaluationIndex, res.input, res.actual, res.expected, res.label,
+                res.measure, runres.tags
             FROM ${from}
             WHERE runres.testRun = ${runId} AND ${filter}
                 AND ${
                     after === undefined
                         ? sql`1 = 1`
                         : sql`
-                    (runres.ordering, runres.evaluationOrdering, runres.testResult) >
-                    (${after.ordering}, ${after.evaluationOrdering}, ${after.id})`
+                    (runres.caseIndex, runres.evaluationIndex, runres.testResult) >
+                    (${after.caseIndex}, ${after.evaluationIndex}, ${after.id})`
                 }
-            ORDER BY runres.ordering, runres.evaluationOrdering, runres.testResult LIMIT ${limit};
+            ORDER BY runres.caseIndex, runres.evaluationIndex, runres.testResult LIMIT ${limit};
         `;
     };
 
@@ -478,9 +479,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
     >(
         run: TestRun,
         suite: TestResultSchemas<I, V>,
-        matching?: ReadonlyArray<
-            Pick<TestResult, 'hashTestCase' | 'evaluation'>
-        >,
+        matching?: ReadonlyArray<Pick<TestResult, 'caseHash' | 'evaluation'>>,
     ): Stream.Stream<TestResultOf<I, V>, RepositoryError> => {
         if (matching !== undefined && matching.length > 50)
             return Stream.die(
@@ -488,7 +487,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                     'Match at most 50 pairs of case and evaluation per query.',
                 ),
             );
-        const codec = makeResultCodec(suite, run.name);
+        const codec = makeResultCodec(suite, run.suite);
         return Stream.unwrap(
             Effect.gen(function* () {
                 const selected =
@@ -510,10 +509,12 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                         );
                         const decoded = yield* Effect.forEach(
                             rows,
-                            ({evaluationOrdering: _, score, ...row}) =>
+                            ({evaluationIndex: _, measure, ...row}) =>
                                 codec
                                     .decode(
-                                        score === null ? row : {...row, score},
+                                        measure === null
+                                            ? row
+                                            : {...row, measure},
                                         run,
                                     )
                                     // The codec picks each result's schemas by its
@@ -538,12 +539,12 @@ export const makeTestRepository = Effect.fnUntraced(function* (
     };
 
     const getLatestTestRun: TestRepositoryShape['getLatestTestRun'] =
-        Effect.fnUntraced(function* ({name, variant}) {
+        Effect.fnUntraced(function* ({suite, variant}) {
             return A.head(
                 yield* decodeRuns(
                     yield* cache`
             SELECT *, 'cache' AS store FROM ${cache(tables.testRuns)}
-            WHERE snapshotIdentity = ${options.snapshotIdentity} AND name = ${name} AND variant = ${variant}
+            WHERE snapshotIdentity = ${options.snapshotIdentity} AND suite = ${suite} AND variant = ${variant}
             ORDER BY id DESC LIMIT 1;
         `,
                 ),
@@ -551,7 +552,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
         });
 
     const getBaselineTestRun: TestRepositoryShape['getBaselineTestRun'] = ({
-        name,
+        suite,
         variant,
     }) =>
         withSnapshot(
@@ -562,7 +563,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                         yield* sql`
                 SELECT run.*, 'snapshot' AS store FROM ${sql(tables.testBaselines)} baseline
                 JOIN ${sql(tables.testRuns)} run ON run.id = baseline.testRun
-                WHERE baseline.name = ${name} AND baseline.variant = ${variant};
+                WHERE baseline.suite = ${suite} AND baseline.variant = ${variant};
             `,
                     ),
                 );
@@ -570,7 +571,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
         );
 
     const createTestRun = Effect.fnUntraced(function* (input: {
-        name: string;
+        suite: string;
         variant: string;
     }) {
         const executionId = yield* secureRandom.uuidV4();
@@ -578,7 +579,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
             Effect.gen(function* () {
                 yield* cache`
                 DELETE FROM ${cache(tables.testRuns)}
-                WHERE snapshotIdentity = ${options.snapshotIdentity} AND name = ${input.name} AND variant = ${input.variant};
+                WHERE snapshotIdentity = ${options.snapshotIdentity} AND suite = ${input.suite} AND variant = ${input.variant};
             `;
                 yield* cache`
                 DELETE FROM ${cache(tables.testResults)} WHERE NOT EXISTS (
@@ -587,7 +588,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
             `;
                 const inserted = yield* decodeRuns(
                     yield* cache`
-                INSERT INTO ${cache(tables.testRuns)} ${cache.insert({name: input.name, variant: input.variant, executionId, snapshotIdentity: options.snapshotIdentity, state: 'Running'})}
+                INSERT INTO ${cache(tables.testRuns)} ${cache.insert({suite: input.suite, variant: input.variant, executionId, snapshotIdentity: options.snapshotIdentity, state: 'Running'})}
                 RETURNING *, 'cache' AS store;
             `,
                 );
@@ -595,7 +596,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                 if (Option.isNone(created)) {
                     return yield* Effect.die(
                         new Error(
-                            `${input.name} / ${input.variant}: SQLite returned no row for the new cached run.`,
+                            `${input.suite} / ${input.variant}: SQLite returned no row for the new cached run.`,
                         ),
                     );
                 }
@@ -639,30 +640,31 @@ export const makeTestRepository = Effect.fnUntraced(function* (
         );
 
     const snapshotWriter = Effect.gen(function* () {
-        if (options.dbPath === ':memory:') return yield* getMemorySnapshot;
-        const exists = yield* fs.exists(options.dbPath);
+        if (options.snapshotPath === ':memory:')
+            return yield* getMemorySnapshot;
+        const exists = yield* fs.exists(options.snapshotPath);
         if (exists) {
             yield* Effect.scoped(
                 Effect.gen(function* () {
                     const sql = yield* openClient({
-                        filename: options.dbPath,
+                        filename: options.snapshotPath,
                         readonly: true,
                         disableWAL: true,
                     });
-                    yield* checkFormat(sql, 'snapshot', options.dbPath);
+                    yield* checkFormat(sql, 'snapshot', options.snapshotPath);
                 }),
             );
         } else {
-            yield* fs.makeDirectory(path.dirname(options.dbPath), {
+            yield* fs.makeDirectory(path.dirname(options.snapshotPath), {
                 recursive: true,
             });
         }
         const sql = yield* openClient({
-            filename: options.dbPath,
+            filename: options.snapshotPath,
             disableWAL: true,
         });
-        if (exists) yield* checkFormat(sql, 'snapshot', options.dbPath);
-        else yield* initializeSchema(sql, 'snapshot', options.dbPath);
+        if (exists) yield* checkFormat(sql, 'snapshot', options.snapshotPath);
+        else yield* initializeSchema(sql, 'snapshot', options.snapshotPath);
         yield* sql`PRAGMA journal_mode = DELETE;`;
         yield* sql`PRAGMA foreign_keys = ON;`;
         return sql;
@@ -674,10 +676,10 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                 if (runs.length === 0) return [];
                 const selectedVariants = new Set<string>();
                 for (const run of runs) {
-                    const key = JSON.stringify([run.name, run.variant]);
+                    const key = JSON.stringify([run.suite, run.variant]);
                     if (selectedVariants.has(key))
                         return yield* new TestRunDuplicate({
-                            testSuiteName: run.name,
+                            suite: run.suite,
                             variant: run.variant,
                         });
                     selectedVariants.add(key);
@@ -686,7 +688,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                     ? yield* cacheReader
                     : undefined;
                 // Check every selected run before opening a writer, so a missing or
-                // incomplete attempt cannot create a snapshot file.
+                // incomplete cached run cannot create a snapshot file.
                 const selected = yield* Effect.forEach(runs, run =>
                     Effect.gen(function* () {
                         const found =
@@ -701,8 +703,8 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                         const saved = found.value;
                         if (saved.state !== 'Complete')
                             return yield* new TestRunIncomplete({
-                                testSuiteName: saved.name,
-                                testRunId: saved.id,
+                                suite: saved.suite,
+                                runId: saved.id,
                                 variant: saved.variant,
                                 state: saved.state,
                             });
@@ -736,7 +738,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                                     const inserted = yield* decodeRuns(
                                         yield* sql`
                         INSERT INTO ${sql(tables.testRuns)} ${sql.insert({
-                            name: run.name,
+                            suite: run.suite,
                             variant: run.variant,
                             executionId,
                             snapshotIdentity: options.snapshotIdentity,
@@ -769,8 +771,8 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                                 }
                             }
                             yield* sql`
-                INSERT INTO ${sql(tables.testBaselines)} ${sql.insert({name: snapshot.name, variant: snapshot.variant, testRun: snapshot.id})}
-                ON CONFLICT(name, variant) DO UPDATE SET testRun = excluded.testRun;
+                INSERT INTO ${sql(tables.testBaselines)} ${sql.insert({suite: snapshot.suite, variant: snapshot.variant, testRun: snapshot.id})}
+                ON CONFLICT(suite, variant) DO UPDATE SET testRun = excluded.testRun;
             `;
                             return snapshot;
                         }),
@@ -780,7 +782,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
         );
 
     const listTestRuns: TestRepositoryShape['listTestRuns'] = Effect.fnUntraced(
-        function* ({name, variant, before, limit}) {
+        function* ({suite, variant, before, limit}) {
             const parsedLimit = yield* decodeRunLimit(limit);
             return yield* withSnapshot<
                 ReadonlyArray<TestRun & {readonly isBaseline: boolean}>,
@@ -793,9 +795,9 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                         yield* sql`
                 SELECT run.*, 'snapshot' AS store, EXISTS (
                     SELECT 1 FROM ${sql(tables.testBaselines)} baseline
-                    WHERE baseline.name = run.name AND baseline.variant = run.variant AND baseline.testRun = run.id
+                    WHERE baseline.suite = run.suite AND baseline.variant = run.variant AND baseline.testRun = run.id
                 ) AS isBaseline FROM ${sql(tables.testRuns)} run
-                WHERE run.name = ${name}
+                WHERE run.suite = ${suite}
                     AND ${variant === undefined ? sql`1 = 1` : sql`run.variant = ${variant}`}
                     AND ${before === undefined ? sql`1 = 1` : sql`run.id < ${before}`}
                 ORDER BY run.id DESC LIMIT ${parsedLimit};
@@ -811,7 +813,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
     );
 
     const listVariantBaselines: TestRepositoryShape['listVariantBaselines'] =
-        name =>
+        suite =>
             withSnapshot<
                 ReadonlyArray<{
                     variant: string;
@@ -824,22 +826,22 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                 Effect.fnUntraced(function* (sql) {
                     const rows = yield* decodeVariantBaselines(
                         yield* sql`
-            SELECT variants.variant, run.id, run.name, run.state FROM (
-                SELECT DISTINCT variant FROM ${sql(tables.testRuns)} WHERE name = ${name}
+            SELECT variants.variant, run.id, run.suite, run.state FROM (
+                SELECT DISTINCT variant FROM ${sql(tables.testRuns)} WHERE suite = ${suite}
             ) variants LEFT JOIN ${sql(tables.testBaselines)} baseline
-                ON baseline.name = ${name} AND baseline.variant = variants.variant
+                ON baseline.suite = ${suite} AND baseline.variant = variants.variant
             LEFT JOIN ${sql(tables.testRuns)} run ON run.id = baseline.testRun ORDER BY variants.variant;
         `,
                     );
-                    return rows.map(({variant, id, name}) => ({
+                    return rows.map(({variant, id, suite}) => ({
                         variant,
                         baseline:
-                            id === null || name === null
+                            id === null || suite === null
                                 ? Option.none<TestRun>()
                                 : Option.some(
                                       TestRun.make({
                                           id,
-                                          name,
+                                          suite,
                                           variant,
                                           store: 'snapshot',
                                           state: 'Complete',

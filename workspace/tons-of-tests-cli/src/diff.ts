@@ -43,7 +43,7 @@ const renderDiff = Effect.fn('Diff.render')(function* (
     report: Effect.Success<ReturnType<typeof prepareSavedReport>>,
     displayConfig: Partial<PT.DisplayConfig.DisplayConfig> | undefined,
 ) {
-    if (Option.isNone(report.before)) {
+    if (Option.isNone(report.fromStats)) {
         yield* Console.log(
             'No committed baseline. Selected results are shown as added.',
         );
@@ -56,8 +56,8 @@ const renderDiff = Effect.fn('Diff.render')(function* (
             '',
             'Aggregates over all filtered results, including unchanged ones:',
             PT.Show.diffStats({
-                before: report.before,
-                after: report.after,
+                from: report.fromStats,
+                to: report.toStats,
                 displayConfig,
             }),
         ].join('\n'),
@@ -75,7 +75,7 @@ export const diff = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
             cached: Flag.Boolean('cached').pipe(
                 Flag.optional,
                 Flag.withDescription(
-                    'Reuse each variant’s latest cached attempt if complete, even after code changes. Rerun missing, running, or failed attempts.',
+                    'Reuse each variant’s latest cached run if complete, even after code changes. Rerun missing, running, or failed cached runs.',
                 ),
             ),
             variant,
@@ -127,7 +127,7 @@ export const diff = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
                         to: yield* resolveRun(config.testSuite.name, to.value),
                         ...filters,
                     });
-                    yield* Console.log('Committed snapshots');
+                    yield* Console.log('Snapshots');
                     count = yield* renderDiff(report, config.displayConfig);
                 } else {
                     const variants = yield* selectVariants<I, O, T, V, S>(
@@ -144,7 +144,7 @@ export const diff = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
                                 ...filters,
                             });
                             yield* Console.log(
-                                `${report.run.name} / ${selected} (${report.source})`,
+                                `${report.run.suite} / ${selected} (${report.source})`,
                             );
                             return yield* renderDiff(
                                 report,
@@ -158,6 +158,6 @@ export const diff = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
             }).pipe(Effect.scoped),
     ).pipe(
         Command.withDescription(
-            'Run all configured variants and compare each with its committed baseline. Without a baseline, show results as added. Use --cached to reuse results, or --from and --to to compare saved snapshots of this suite without running programs. Shows each evaluation’s aggregates before and after, over all filtered results, including unchanged ones.',
+            'Run all configured variants and compare each with its committed baseline. Without a baseline, show results as added. Use --cached to reuse results, or --from and --to to compare snapshots of this suite without running programs. Shows each evaluation’s aggregates on the from and to sides, over all filtered results, including unchanged ones.',
         ),
     );

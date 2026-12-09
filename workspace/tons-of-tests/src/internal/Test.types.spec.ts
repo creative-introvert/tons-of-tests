@@ -3,7 +3,7 @@ import {Context, Effect, Option, Schema, Stream} from 'effect';
 
 import * as Aggregate from '../Aggregate.js';
 import * as Classify from '../Classify.js';
-import * as Score from '../Score.js';
+import * as Measure from '../Measure.js';
 import * as Test from '../Test.js';
 import type {
     TestVariantNotFound,
@@ -56,7 +56,7 @@ const second = (input: number) =>
         return {value: input + value};
     });
 
-const results = Test.all(
+const results = Test.execute(
     {
         name: 'inferred',
         schemas,
@@ -64,7 +64,7 @@ const results = Test.all(
         variants: {A: {program: first}, B: {program: second}},
         evaluations: {
             judged: {
-                schemas: {result: Schema.String, expected: Schema.Finite},
+                schemas: {actual: Schema.String, expected: Schema.Finite},
                 evaluate: (output, expected) => {
                     t.expectTypeOf(output).toEqualTypeOf<{value: number}>();
                     t.expectTypeOf(expected).toEqualTypeOf<{
@@ -77,20 +77,20 @@ const results = Test.all(
                                 _tag: 'JudgeError',
                             } as const);
                         return {
-                            result: String(output.value),
+                            actual: String(output.value),
                             expected: expected.value,
                             label: 'TP',
-                            score: judge.value,
+                            measure: judge.value,
                         };
                     });
                 },
-                aggregates: [Score.mean()],
+                aggregates: [Measure.mean()],
             },
             exact: {
-                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                schemas: {actual: Schema.Finite, expected: Schema.Finite},
                 evaluate: (output, expected) =>
                     Effect.succeed({
-                        result: output.value,
+                        actual: output.value,
                         expected: expected.value,
                         label: 'TP',
                     }),
@@ -117,12 +117,12 @@ t.it(
     },
 );
 
-t.it('narrows result and expected by evaluation', () => {
+t.it('narrows actual and expected by evaluation', () => {
     const narrow = (testResult: Stream.Success<typeof results>) => {
         if (testResult.evaluation === 'judged') {
-            t.expectTypeOf(testResult.result).toEqualTypeOf<string>();
+            t.expectTypeOf(testResult.actual).toEqualTypeOf<string>();
         } else {
-            t.expectTypeOf(testResult.result).toEqualTypeOf<number>();
+            t.expectTypeOf(testResult.actual).toEqualTypeOf<number>();
         }
         t.expectTypeOf(testResult.expected).toEqualTypeOf<number>();
     };
@@ -130,10 +130,10 @@ t.it('narrows result and expected by evaluation', () => {
 });
 
 const text = {
-    schemas: {result: Schema.String, expected: Schema.String},
+    schemas: {actual: Schema.String, expected: Schema.String},
     evaluate: (output: string, expected: string) =>
-        Effect.succeed({result: output, expected, label: 'TP'}),
-    aggregates: [Score.median()] as const,
+        Effect.succeed({actual: output, expected, label: 'TP'}),
+    aggregates: [Measure.median()] as const,
 };
 
 t.it('turns numeric evaluation keys into string evaluation names', () => {
@@ -151,42 +151,42 @@ t.it('turns numeric evaluation keys into string evaluation names', () => {
 t.it('accepts only results typed for one of the evaluations', () => {
     const base = {
         id: 'id',
-        hashTestCase: 'case',
-        ordering: 0,
+        caseHash: 'case',
+        caseIndex: 0,
         input: 1,
         label: 'TP',
         tags: [],
     };
     void Effect.gen(function* () {
-        const {add} = yield* Test.makeRunAggregation({
+        const {add} = yield* Test.makeRunStats({
             name: 'typed-aggregation',
             evaluations: {text, 42: text},
         });
-        add({...base, evaluation: 'text', result: 'a', expected: 'b'});
-        add({...base, evaluation: '42', result: 'a', expected: 'b'});
+        add({...base, evaluation: 'text', actual: 'a', expected: 'b'});
+        add({...base, evaluation: '42', actual: 'a', expected: 'b'});
         // @ts-expect-error The suite has no evaluation with this name.
-        add({...base, evaluation: 'unknown', result: 'a', expected: 'b'});
-        // @ts-expect-error `text` results are strings.
-        add({...base, evaluation: 'text', result: 1, expected: 'b'});
+        add({...base, evaluation: 'unknown', actual: 'a', expected: 'b'});
+        // @ts-expect-error `text` actual values are strings.
+        add({...base, evaluation: 'text', actual: 1, expected: 'b'});
     });
 });
 
 t.it('infers single programs and empty variant maps', () => {
-    const single = Test.all({
+    const single = Test.execute({
         name: 'single',
         schemas,
         testCases: cases,
         program: first,
         evaluations: {
             exact: {
-                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                schemas: {actual: Schema.Finite, expected: Schema.Finite},
                 evaluate: (output, expected) =>
                     Effect.succeed({
-                        result: output.value,
+                        actual: output.value,
                         expected: expected.value,
                         label: 'TP',
                     }),
-                aggregates: [Score.median()],
+                aggregates: [Measure.median()],
             },
         },
     });
@@ -196,21 +196,21 @@ t.it('infers single programs and empty variant maps', () => {
     t.expectTypeOf<Stream.Services<typeof single>>().toEqualTypeOf<
         First | Cases
     >();
-    const empty = Test.all({
+    const empty = Test.execute({
         name: 'empty',
         schemas,
         testCases: cases,
         variants: {},
         evaluations: {
             exact: {
-                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                schemas: {actual: Schema.Finite, expected: Schema.Finite},
                 evaluate: (output: {value: number}, expected) =>
                     Effect.succeed({
-                        result: output.value,
+                        actual: output.value,
                         expected: expected.value,
                         label: 'TP',
                     }),
-                aggregates: [Score.median()],
+                aggregates: [Measure.median()],
             },
         },
     });
@@ -244,53 +244,53 @@ t.it('rejects invalid evaluations', () => {
         testCases: [{input: 1, expected: {value: 1}}],
         program: (input: number) => Effect.succeed(input),
     };
-    void Test.all({
+    void Test.execute({
         ...common,
         evaluations: {
             exact: {
-                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                schemas: {actual: Schema.Finite, expected: Schema.Finite},
                 // @ts-expect-error evaluate must return values its schemas describe.
                 evaluate: (output, expected) =>
                     Effect.succeed({
-                        result: String(output),
+                        actual: String(output),
                         expected: expected.value,
                         label: 'TP',
                     }),
-                aggregates: [Score.median()],
+                aggregates: [Measure.median()],
             },
         },
     });
-    void Test.all({
+    void Test.execute({
         ...common,
         evaluations: {
             exact: {
-                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                schemas: {actual: Schema.Finite, expected: Schema.Finite},
                 evaluate: (output, expected) =>
                     Effect.succeed({
-                        result: output,
+                        actual: output,
                         expected: expected.value,
                         label: 'TP',
                     }),
                 aggregates: [
-                    // @ts-expect-error Aggregates must accept the evaluation's result types.
+                    // @ts-expect-error Aggregates must accept the evaluation's actual and expected types.
                     Aggregate.make<number, string, string>({
                         name: 'length',
                         initial: () => 0,
-                        step: (n, {result}) => n + result.length,
+                        step: (n, {actual}) => n + actual.length,
                         finish: n => Option.some(n),
                     }),
                 ],
             },
         },
     });
-    void Test.all({
+    void Test.execute({
         ...common,
         evaluations: {
             exact: {
-                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                schemas: {actual: Schema.Finite, expected: Schema.Finite},
                 evaluate: (output, expected) =>
                     Effect.succeed({
-                        result: output,
+                        actual: output,
                         expected: expected.value,
                         label: 'TP',
                     }),
@@ -304,14 +304,14 @@ t.it('rejects invalid evaluations', () => {
 t.it('rejects incompatible programs and invalid program forms', () => {
     const evaluations = {
         exact: {
-            schemas: {result: Schema.Finite, expected: Schema.Finite},
+            schemas: {actual: Schema.Finite, expected: Schema.Finite},
             evaluate: (output: number, expected: {readonly value: number}) =>
                 Effect.succeed({
-                    result: output,
+                    actual: output,
                     expected: expected.value,
                     label: 'TP',
                 }),
-            aggregates: [Score.median()] as const,
+            aggregates: [Measure.median()] as const,
         },
     };
     const common = {
@@ -321,15 +321,15 @@ t.it('rejects incompatible programs and invalid program forms', () => {
         evaluations,
     };
     // @ts-expect-error A suite must define exactly one program form.
-    void Test.all({...common, program: Effect.succeed, variants: {}});
+    void Test.execute({...common, program: Effect.succeed, variants: {}});
     // @ts-expect-error A suite must define one program form.
-    void Test.all(common);
-    void Test.all({
+    void Test.execute(common);
+    void Test.execute({
         ...common,
         // @ts-expect-error evaluate must accept every program's output.
         variants: {A: {program: (_: number) => Effect.succeed('wrong')}},
     });
-    void Test.all({
+    void Test.execute({
         ...common,
         // @ts-expect-error Each case's expected value must fit the expected codec.
         testCases: [{input: 1, expected: 'wrong'}],

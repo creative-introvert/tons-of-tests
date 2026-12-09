@@ -39,9 +39,9 @@ const Value = Schema.Struct({
 });
 const schemas = {testCase: {input: Value, expected: Value}};
 const valueEvaluation = {
-    schemas: {result: Value, expected: Value},
+    schemas: {actual: Value, expected: Value},
     evaluate: (output: typeof Value.Type, expected: typeof Value.Type) =>
-        Effect.succeed({result: output, expected, label: 'TP'}),
+        Effect.succeed({actual: output, expected, label: 'TP'}),
     aggregates: [
         PT.Label.count({label: 'TP'}),
         PT.Label.count({label: 'FP'}),
@@ -51,7 +51,7 @@ const evaluations = {primary: valueEvaluation, detail: valueEvaluation};
 const firstAmount = 9_007_199_254_740_993n;
 
 /** Summaries as plain values; `format` functions don't compare by value. */
-const view = (summaries: ReadonlyArray<PT.Test.EvaluationSummary>) =>
+const view = (summaries: ReadonlyArray<PT.Test.EvaluationStats>) =>
     summaries.map(({evaluation, cases, aggregates}) => ({
         evaluation,
         cases,
@@ -76,8 +76,8 @@ it.effect(
                 typeof Value.Type,
                 typeof Value.Type
             >[] =>
-                Array.from({length: 60}, (_, ordering) => {
-                    const index = ordering + (side === 'to' ? 1 : 0);
+                Array.from({length: 60}, (_, caseIndex) => {
+                    const index = caseIndex + (side === 'to' ? 1 : 0);
                     const input = {
                         amount: firstAmount + BigInt(index),
                         at: new Date(Date.UTC(2026, 0, 1) + index * 86_400_000),
@@ -92,11 +92,11 @@ it.effect(
                         const label: PT.Label.Label = failed ? 'FP' : 'TP';
                         return {
                             id: `${side}:${index}:${evaluation}`,
-                            hashTestCase: `case:${index}`,
+                            caseHash: `case:${index}`,
                             evaluation,
-                            ordering,
+                            caseIndex,
                             input,
-                            result: {
+                            actual: {
                                 ...input,
                                 amount: input.amount + (failed ? 1n : 0n),
                             },
@@ -110,7 +110,7 @@ it.effect(
                     });
                 }).flat();
             const {run: cachedFrom} = yield* repository.withTestRun(
-                {name: 'reader-suite', variant: 'A'},
+                {suite: 'reader-suite', variant: 'A'},
                 run =>
                     repository.insertTestResults(
                         makeResults('from'),
@@ -119,7 +119,7 @@ it.effect(
                     ),
             );
             const {run: cachedTo} = yield* repository.withTestRun(
-                {name: 'reader-suite', variant: 'B'},
+                {suite: 'reader-suite', variant: 'B'},
                 run =>
                     repository.insertTestResults(makeResults('to'), run, suite),
             );
@@ -129,7 +129,7 @@ it.effect(
             ]);
             let calls = 0;
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'reader-suite',
                     schemas,
@@ -153,7 +153,7 @@ it.effect(
             const snapshot = Effect.gen(function* () {
                 return {
                     runs: yield* repository.listTestRuns({
-                        name: 'reader-suite',
+                        suite: 'reader-suite',
                         limit: 100,
                     }),
                     baselines: [
@@ -182,8 +182,8 @@ it.effect(
             // Aggregates cover all filtered results, including unchanged ones.
             expect({
                 count: report.count,
-                after: view(report.after),
-                before: view(Option.getOrThrow(report.before)),
+                after: view(report.toStats),
+                before: view(Option.getOrThrow(report.fromStats)),
             }).toEqual({
                 count: 63,
                 after: [
@@ -279,30 +279,30 @@ it.effect('renders a saved added row whose input is null', () =>
             schemas: {testCase: {input: Schema.Null}},
             evaluations: {
                 'null-input': {
-                    schemas: {result: Schema.Finite, expected: Schema.Finite},
+                    schemas: {actual: Schema.Finite, expected: Schema.Finite},
                     evaluate: (output: number, expected: number) =>
-                        Effect.succeed({result: output, expected, label: 'TP'}),
+                        Effect.succeed({actual: output, expected, label: 'TP'}),
                     aggregates: [PT.Classify.precision()] as const,
                 },
             },
         };
         const result: PT.Test.TestResult<null, number, number> = {
             id: 'added-null',
-            hashTestCase: 'null-case',
+            caseHash: 'null-case',
             evaluation: 'null-input',
-            ordering: 0,
+            caseIndex: 0,
             input: null,
-            result: 1,
+            actual: 1,
             expected: 1,
             label: 'TP',
             tags: [],
         };
         const {run: cachedFrom} = yield* repository.withTestRun(
-            {name: 'empty-source', variant: 'A'},
+            {suite: 'empty-source', variant: 'A'},
             () => Effect.void,
         );
         const {run: cachedTo} = yield* repository.withTestRun(
-            {name: 'null-target', variant: 'B'},
+            {suite: 'null-target', variant: 'B'},
             run => repository.insertTestResult(result, run, suite),
         );
         const [from, to] = yield* repository.commitTestRuns([
@@ -336,9 +336,9 @@ it.effect.each(['from', 'to'] as const)(
             const fs = yield* FileSystem.FileSystem;
             const files: string[] = [];
             const number = {
-                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                schemas: {actual: Schema.Finite, expected: Schema.Finite},
                 evaluate: (output: number, expected: number) =>
-                    Effect.succeed({result: output, expected, label: 'TP'}),
+                    Effect.succeed({actual: output, expected, label: 'TP'}),
                 aggregates: [PT.Classify.precision()] as const,
             };
             const suite = {
@@ -349,19 +349,20 @@ it.effect.each(['from', 'to'] as const)(
             const makeResults = (
                 current: 'from' | 'to',
             ): PT.Test.TestResult<number, number, number>[] =>
-                [0, 1].map(ordering => ({
-                    id: `${current}:${ordering}`,
-                    hashTestCase: `case:${ordering}`,
+                [0, 1].map(caseIndex => ({
+                    id: `${current}:${caseIndex}`,
+                    caseHash: `case:${caseIndex}`,
                     evaluation: 'number',
-                    ordering,
-                    input: ordering,
-                    result: current === side && ordering === 1 ? -1 : ordering,
-                    expected: ordering,
+                    caseIndex,
+                    input: caseIndex,
+                    actual:
+                        current === side && caseIndex === 1 ? -1 : caseIndex,
+                    expected: caseIndex,
                     label: 'TP',
                     tags: [],
                 }));
             const {run: cachedFrom} = yield* repository.withTestRun(
-                {name: 'codec-suite', variant: 'A'},
+                {suite: 'codec-suite', variant: 'A'},
                 run =>
                     repository.insertTestResults(
                         makeResults('from'),
@@ -370,7 +371,7 @@ it.effect.each(['from', 'to'] as const)(
                     ),
             );
             const {run: cachedTo} = yield* repository.withTestRun(
-                {name: 'codec-suite', variant: 'B'},
+                {suite: 'codec-suite', variant: 'B'},
                 run =>
                     repository.insertTestResults(makeResults('to'), run, suite),
             );
@@ -393,7 +394,7 @@ it.effect.each(['from', 'to'] as const)(
                                 ...number,
                                 schemas: {
                                     ...number.schemas,
-                                    result: NonNegative,
+                                    actual: NonNegative,
                                 },
                             },
                         },
@@ -419,7 +420,7 @@ it.effect.each(['from', 'to'] as const)(
                 suite: 'codec-suite',
                 caseNumber: 2,
                 evaluation: 'number',
-                field: 'evaluation.result',
+                field: 'evaluation.actual',
                 operation: 'encode',
                 cause: {_tag: 'SchemaError'},
             });
@@ -454,7 +455,7 @@ it.effect(
             const fs = yield* FileSystem.FileSystem;
             const directory = yield* fs.makeTempDirectoryScoped();
             const options = {
-                dbPath: `${directory}/snapshots.sqlite`,
+                snapshotPath: `${directory}/snapshots.sqlite`,
                 cachePath: `${directory}/cache.sqlite`,
                 snapshotIdentity: 'label-settings',
             };
@@ -474,10 +475,10 @@ it.effect(
                     unavailable: PT.Valence.Valence;
                 },
             ) => ({
-                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                schemas: {actual: Schema.Finite, expected: Schema.Finite},
                 evaluate: (output: number, expected: number) =>
                     Effect.succeed({
-                        result: output,
+                        actual: output,
                         expected,
                         label: labels[output] ?? 'TP',
                     }),
@@ -513,9 +514,9 @@ it.effect(
                         evaluations: {answer: answer(labels, negative)},
                     };
                     return repository.withTestRun(
-                        {name: suite.name, variant},
+                        {suite: suite.name, variant},
                         run =>
-                            PT.Test.all(suite).pipe(
+                            PT.Test.execute(suite).pipe(
                                 Stream.runCollect,
                                 Effect.flatMap(results =>
                                     repository.insertTestResults(
@@ -544,7 +545,7 @@ it.effect(
             }).pipe(
                 Effect.provide(PT.TestRepository.TestRepository.layer(options)),
             );
-            const bytes = yield* fs.readFile(options.dbPath);
+            const bytes = yield* fs.readFile(options.snapshotPath);
             yield* Effect.gen(function* () {
                 const repository = yield* PT.TestRepository.TestRepository;
                 const reader = {
@@ -578,7 +579,7 @@ it.effect(
                 ]) {
                     const output: string[] = [];
                     const config = {
-                        dbPath: options.dbPath,
+                        snapshotPath: options.snapshotPath,
                         testSuite: {
                             name: 'saved-label-settings',
                             schemas,
@@ -647,7 +648,7 @@ it.effect(
                 ]);
                 const table = colors
                     .unstyle(reports[0])
-                    .split('DIFF')[1]
+                    .split('STATS')[1]
                     .split('\n')
                     .filter(line => line.startsWith('│'))
                     .map(line =>
@@ -657,7 +658,7 @@ it.effect(
                             .map(cell => cell.trim()),
                     );
                 expect(table).toEqual([
-                    ['evaluation', 'aggregate', 'before', 'after', 'Δ'],
+                    ['evaluation', 'aggregate', 'from', 'to', 'Δ'],
                     ['answer', 'count:failure-timeout', '1', '0', '-1'],
                     ['answer', 'count:failure-unavailable', '0', '1', '1'],
                 ]);
@@ -668,7 +669,7 @@ it.effect(
             }).pipe(
                 Effect.provide(PT.TestRepository.TestRepository.layer(options)),
             );
-            expect(yield* fs.readFile(options.dbPath)).toEqual(bytes);
+            expect(yield* fs.readFile(options.snapshotPath)).toEqual(bytes);
         }).pipe(
             Effect.scoped,
             Effect.provide([NodeServices.layer, NodeCrypto.layerSecureRandom]),

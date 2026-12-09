@@ -8,7 +8,7 @@ import * as Valence from './Valence.js';
 const run = (aggregate: Aggregate.Aggregate, labels: ReadonlyArray<string>) => {
     const fold = aggregate.start();
     for (const label of labels) {
-        fold.step({result: null, expected: null, label});
+        fold.step({actual: null, expected: null, label});
     }
     return {
         name: aggregate.name,

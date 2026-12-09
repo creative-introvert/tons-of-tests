@@ -13,7 +13,7 @@ export const runs = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
         {
             variant: variant.pipe(
                 Flag.withDescription(
-                    'Limit committed history to one variant, including removed variants.',
+                    'Limit history to one variant, including removed variants.',
                 ),
             ),
             limit: Flag.Int('limit').pipe(
@@ -23,9 +23,7 @@ export const runs = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
                     ),
                 ),
                 Flag.withDefault(50),
-                Flag.withDescription(
-                    'Show 1 to 100 committed snapshots (default 50).',
-                ),
+                Flag.withDescription('Show 1 to 100 snapshots (default 50).'),
             ),
             before: Flag.Int('before').pipe(
                 Flag.withSchema(Schema.Int.check(Schema.isGreaterThan(0))),
@@ -39,7 +37,7 @@ export const runs = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
             Effect.gen(function* () {
                 const repository = yield* PT.TestRepository.TestRepository;
                 const snapshots = yield* repository.listTestRuns({
-                    name: config.testSuite.name,
+                    suite: config.testSuite.name,
                     ...(Option.isSome(variant) ? {variant: variant.value} : {}),
                     ...(Option.isSome(before) ? {before: before.value} : {}),
                     limit,
@@ -47,7 +45,7 @@ export const runs = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
                 const stdio = yield* Stdio.Stdio;
                 yield* Stream.succeed(
                     [
-                        `Saved runs for ${config.testSuite.name}`,
+                        `Snapshots of ${config.testSuite.name}`,
                         'Run\tVariant\tState\tBaseline',
                         ...snapshots.map(
                             run =>
@@ -59,6 +57,6 @@ export const runs = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
             }),
     ).pipe(
         Command.withDescription(
-            'List committed snapshots in descending ID order, including removed variants.',
+            'List snapshots in descending ID order, including removed variants.',
         ),
     );

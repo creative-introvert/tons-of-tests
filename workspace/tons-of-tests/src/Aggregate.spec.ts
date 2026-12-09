@@ -6,25 +6,25 @@ import * as Aggregate from './Aggregate.js';
 const rootMeanSquare = Aggregate.make({
     name: 'rms',
     initial: () => ({sumSq: 0, n: 0}),
-    step: (state, {score}) =>
-        score === undefined
+    step: (state, {measure}) =>
+        measure === undefined
             ? state
-            : {sumSq: state.sumSq + score ** 2, n: state.n + 1},
+            : {sumSq: state.sumSq + measure ** 2, n: state.n + 1},
     finish: ({sumSq, n}) =>
         n === 0 ? Option.none() : Option.some(Math.sqrt(sumSq / n)),
 });
 
-const result = (score?: number) => ({
-    result: null,
+const result = (measure?: number) => ({
+    actual: null,
     expected: null,
     label: 'TP',
-    score,
+    measure,
 });
 
 t.describe('make', () => {
     t.it('folds results into the reported value', () => {
         const fold = rootMeanSquare.start();
-        for (const score of [3, undefined, 4]) fold.step(result(score));
+        for (const measure of [3, undefined, 4]) fold.step(result(measure));
         t.expect(fold.finish()).toStrictEqual(Option.some(Math.sqrt(12.5)));
     });
 

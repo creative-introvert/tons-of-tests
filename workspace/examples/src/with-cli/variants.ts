@@ -20,27 +20,27 @@ import {Effect, Schema} from 'effect';
  * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts summarize --variant A
  * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts commit --variant A
  *
- * --cached reuses each variant's latest attempt if it is Complete, including an
- * empty attempt. This deliberately reuses results even after program code changes.
- * A missing, Running, or Failed attempt reruns. It never falls back to an older
+ * --cached reuses each variant's latest cached run if it is Complete, including an
+ * empty run. This deliberately reuses results even after program code changes.
+ * A missing, Running, or Failed cached run reruns. It never falls back to an older
  * success or a committed baseline.
  *
  * Results are cached before reporting. Filters affect display only; commit saves
- * every result from each selected attempt. A report failure leaves complete cached
- * results available. An execution failure leaves that attempt unusable.
+ * every result from each selected cached run. A report failure leaves complete cached
+ * results available. An execution failure leaves that cached run unusable.
  *
- * Only commit writes snapshots. It never runs programs, and every selected attempt
+ * Only commit writes snapshots. It never runs programs, and every selected cached run
  * must be complete before anything is saved. It saves the whole selection at once
  * and updates each variant's baseline. Repeating commit reuses the same snapshots.
- * Later executions replace cached attempts and leave saved snapshots unchanged.
+ * Later executions replace cached runs and leave snapshots unchanged.
  *
  * The default cache is .cache/tons-of-tests/<hash>.sqlite under the directory where
- * the command runs. It keeps only the latest attempt per snapshot database, suite,
+ * the command runs. It keeps only the latest cached run per snapshot database, suite,
  * and variant. Set cachePath to choose another filename, or :memory: to keep the
  * cache only for the repository layer's lifetime. Deleting this disposable cache
- * leaves committed snapshots and baselines intact.
+ * leaves snapshots and baselines intact.
  *
- * dbPath: ':memory:' still uses the disk cache by default. Separate CLI processes
+ * snapshotPath: ':memory:' still uses the disk cache by default. Separate CLI processes
  * in the same directory can reuse that cache, but do not share an in-memory baseline.
  * To keep an in-memory baseline across calls, provide one CLI.buildLayer around
  * several CLI.effectNoDeps calls.
@@ -52,14 +52,14 @@ import {Effect, Schema} from 'effect';
  * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts runs --limit 50
  *
  * Replace 17 and 23 below with snapshot IDs printed by commit or runs.
- * run:<id> always refers to a committed snapshot.
+ * run:<id> always refers to a snapshot.
  *
  * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts commit --run run:17
  * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts diff --from run:17 --to run:23
  * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts stats --runs run:23,A,run:17
  * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts runs --variant A --limit 50 --before 17
  *
- * diff --from/--to and stats --runs require saved snapshots of this suite. Missing
+ * diff --from/--to and stats --runs require snapshots of this suite. Missing
  * references and runs of other suites fail without running programs. These options
  * cannot be combined with --variant or --cached. commit --run restores the snapshot as its variant's baseline, requires
  * a snapshot from this suite, and cannot be combined with --variant.
@@ -93,7 +93,7 @@ const classify = Classify.makeClassify<number, number>({
 });
 
 CLI.run({
-    dbPath: 'with-cli-variants.db',
+    snapshotPath: 'with-cli-variants.db',
     testSuite: {
         name: 'local-variants',
         schemas: {
@@ -111,10 +111,10 @@ CLI.run({
         },
         evaluations: {
             value: {
-                schemas: {result: Schema.Finite, expected: Schema.Finite},
+                schemas: {actual: Schema.Finite, expected: Schema.Finite},
                 evaluate: (output, expected) =>
                     Effect.succeed({
-                        result: output,
+                        actual: output,
                         expected,
                         label: classify(output, expected),
                     }),

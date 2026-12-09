@@ -29,10 +29,10 @@ const evaluation = <A>(
     label: (output: A, expected: A) => string = (output, expected) =>
         Schema.toEquivalence(schema)(output, expected) ? 'TP' : 'FP',
 ) => ({
-    schemas: {result: schema, expected: schema},
+    schemas: {actual: schema, expected: schema},
     evaluate: (output: A, expected: A) =>
         Effect.succeed({
-            result: output,
+            actual: output,
             expected,
             label: label(output, expected),
         }),
@@ -45,7 +45,7 @@ const evaluations = {result: evaluation(Schema.Finite)};
 const ReportInput = Schema.Struct({id: Schema.Int, note: Schema.String});
 
 /** Summaries as plain values; `format` functions don't compare by value. */
-const view = (summaries: ReadonlyArray<PT.Test.EvaluationSummary>) =>
+const view = (summaries: ReadonlyArray<PT.Test.EvaluationStats>) =>
     summaries.map(({evaluation, cases, aggregates}) => ({
         evaluation,
         cases,
@@ -92,7 +92,7 @@ it.effect(
             let offset = 0n;
             let calls = 0;
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'rich-report',
                     schemas: {testCase: {input: Value, expected: Value}},
@@ -144,10 +144,10 @@ it.effect(
             );
             expect({
                 calls,
-                passing: view(first.after),
+                passing: view(first.toStats),
                 unchanged: unchanged.count,
-                changed: [fresh.count, view(fresh.after)],
-                cachedAfter: view(cached.after),
+                changed: [fresh.count, view(fresh.toStats)],
+                cachedAfter: view(cached.toStats),
                 cachedOutput: (yield* cached.chunks.pipe(
                     Stream.runCollect,
                 )).join(''),
@@ -164,11 +164,11 @@ it.effect(
                 .pipe(Stream.runCollect);
             expect({
                 input: result.input,
-                result: result.result,
+                actual: result.actual,
                 expected: result.expected,
             }).toEqual({
                 input,
-                result: {...input, amount: input.amount + 1n},
+                actual: {...input, amount: input.amount + 1n},
                 expected: input,
             });
             expect(output).toContain('"9007199254740994"');
@@ -188,7 +188,7 @@ it.effect.each([
             const repository = yield* PT.TestRepository.TestRepository;
             const names = ['budget', 'need', 'timeline'] as const;
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 displayConfig: {columnPadding: 3},
                 testSuite: {
                     name: 'report',
@@ -208,7 +208,7 @@ it.effect.each([
             const makeResults = (
                 changed: boolean,
             ): PT.Test.TestResult<typeof ReportInput.Type, number, number>[] =>
-                Array.from({length: 103}, (_, ordering) =>
+                Array.from({length: 103}, (_, caseIndex) =>
                     names.map(
                         (
                             evaluation,
@@ -219,22 +219,22 @@ it.effect.each([
                         > => {
                             const isChanged =
                                 changed &&
-                                ordering % 3 === 0 &&
+                                caseIndex % 3 === 0 &&
                                 evaluation !== 'timeline';
                             return {
-                                id: `${ordering}:${evaluation}:${isChanged}`,
-                                hashTestCase: `case-${ordering}`,
+                                id: `${caseIndex}:${evaluation}:${isChanged}`,
+                                caseHash: `case-${caseIndex}`,
                                 evaluation,
-                                ordering,
+                                caseIndex,
                                 input: {
-                                    id: ordering,
+                                    id: caseIndex,
                                     note: 'first line\nsecond line 日本語',
                                 },
-                                result: isChanged ? ordering + 1 : ordering,
-                                expected: ordering,
+                                actual: isChanged ? caseIndex + 1 : caseIndex,
+                                expected: caseIndex,
                                 label: isChanged ? 'FP' : 'TP',
                                 tags:
-                                    ordering % 2 === 0
+                                    caseIndex % 2 === 0
                                         ? ['included', 'a,b']
                                         : [],
                             };
@@ -242,7 +242,7 @@ it.effect.each([
                     ),
                 ).flat();
             const {run: previousAttempt} = yield* repository.withTestRun(
-                {name: 'report', variant: 'default'},
+                {suite: 'report', variant: 'default'},
                 run =>
                     repository.insertTestResults(
                         makeResults(false),
@@ -254,7 +254,7 @@ it.effect.each([
                 previousAttempt,
             ]);
             yield* repository.withTestRun(
-                {name: 'report', variant: 'default'},
+                {suite: 'report', variant: 'default'},
                 run =>
                     repository.insertTestResults(
                         makeResults(true),
@@ -270,7 +270,7 @@ it.effect.each([
                 : {};
             const aggregated = (row: PT.Test.TestResult) =>
                 !filtered ||
-                (row.ordering % 2 === 0 && row.evaluation !== 'need');
+                (row.caseIndex % 2 === 0 && row.evaluation !== 'need');
             const summaries = (rows: ReadonlyArray<PT.Test.TestResult>) =>
                 names
                     .filter(name => !filtered || name !== 'need')
@@ -310,8 +310,8 @@ it.effect.each([
             );
             expect({
                 count: report.count,
-                after: view(report.after),
-                before: Option.map(report.before, view),
+                after: view(report.toStats),
+                before: Option.map(report.fromStats, view),
             }).toEqual({
                 count: visible.length,
                 after: summaries(makeResults(true)),
@@ -341,7 +341,7 @@ it.effect('fresh and cached reports use both directions of custom codecs', () =>
             ),
         );
         const config = {
-            dbPath: ':memory:',
+            snapshotPath: ':memory:',
             testSuite: {
                 name: 'fresh-schema',
                 testCases: [{input: 42, expected: 42}],
@@ -371,7 +371,7 @@ it.effect('fresh and cached reports use both directions of custom codecs', () =>
         const [, header, row] = tableRows(output);
         expect({
             count: report.count,
-            passing: view(report.after)[0].aggregates['count:TP'],
+            passing: view(report.toStats)[0].aggregates['count:TP'],
             // Rows show encoded values: the input as is, the expected value minus 1.
             cells: Object.fromEntries(
                 header.map((label, index) => [label, row[index]]),
@@ -396,7 +396,7 @@ it.effect(
                 expected: input,
             }));
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'duplicate-report',
                     schemas: numberSchemas,
@@ -422,7 +422,7 @@ it.effect(
             expect({
                 calls,
                 counts: [first.count, cached.count],
-                cases: [first.after[0].cases, cached.after[0].cases],
+                cases: [first.toStats[0].cases, cached.toStats[0].cases],
             }).toEqual({calls: 120, counts: [120, 120], cases: [120, 120]});
         }).pipe(Effect.scoped, Effect.provide(services)),
 );
@@ -437,7 +437,7 @@ it.effect('failed reports remove their temporary file', () =>
             method: 'makeTempFileScoped',
         });
         const config = {
-            dbPath: ':memory:',
+            snapshotPath: ':memory:',
             testSuite: {
                 name: 'report-cleanup',
                 schemas: numberSchemas,
@@ -472,7 +472,7 @@ it.effect('failed reports remove their temporary file', () =>
         );
         const saved = Option.getOrThrow(
             yield* (yield* PT.TestRepository.TestRepository).getLatestTestRun({
-                name: 'report-cleanup',
+                suite: 'report-cleanup',
                 variant: 'default',
             }),
         );
@@ -514,7 +514,7 @@ it.effect.each([
         Effect.gen(function* () {
             let calls = 0;
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 displayConfig: {colorize: false},
                 testSuite: {
                     name: 'custom-filter',
@@ -586,7 +586,7 @@ it.effect.each([
             const repository = yield* PT.TestRepository.TestRepository;
             const saved = Option.getOrThrow(
                 yield* repository.getLatestTestRun({
-                    name: config.testSuite.name,
+                    suite: config.testSuite.name,
                     variant: 'default',
                 }),
             );
@@ -623,7 +623,7 @@ it.effect.each(['', ' TP', 'TP,', 'failure\ntimeout'])(
         Effect.gen(function* () {
             let calls = 0;
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'invalid-label-filter',
                     schemas: numberSchemas,
@@ -668,7 +668,7 @@ it.effect(
                 aggregates,
             });
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'custom-style',
                     schemas: numberSchemas,
@@ -721,7 +721,7 @@ it.effect(
             expect(output).toContain(colors.red('failure-timeout'));
             expect({
                 calls,
-                after: view(fresh.after),
+                after: view(fresh.toStats),
                 cached: (yield* cached.chunks.pipe(Stream.runCollect)).join(''),
             }).toEqual({
                 calls: 2,

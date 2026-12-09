@@ -25,12 +25,15 @@ export type TestCases<I, T, E = never, R = never> =
 
 /** What one evaluation returns for one case. Aggregates read this shape. */
 export type EvaluationResult<A, B> = {
-    readonly result: A;
+    readonly actual: A;
     readonly expected: B;
     /** Built-in or custom name following `Label.LabelSchema` rules. */
     readonly label: Label;
-    /** Must be finite. Does not go through the evaluation's schemas. `undefined` means no score. */
-    readonly score?: number | undefined;
+    /**
+     * Any number for this result, such as an error, a distance, a latency, or a cost.
+     * Must be finite. Does not go through the evaluation's schemas. `undefined` means no measure.
+     */
+    readonly measure?: number | undefined;
 };
 
 /**
@@ -44,12 +47,12 @@ export type Evaluate<O, T, A, B, E = never, R = never> = (
 ) => Effect.Effect<EvaluationResult<A, B>, E, R>;
 
 export type Evaluation<O, T, A, B, E = never, R = never> = {
-    /** Store, compare, and show `result` and `expected` with these. */
+    /** Store, compare, and show `actual` and `expected` with these. */
     readonly schemas: {
-        readonly result: Schema.Codec<A, unknown>;
+        readonly actual: Schema.Codec<A, unknown>;
         readonly expected: Schema.Codec<B, unknown>;
     };
-    /** What a higher score means. Defaults to `Valence.NEUTRAL`. */
+    /** What a higher measure means. Defaults to `Valence.NEUTRAL`. */
     readonly valence?: Valence;
     readonly evaluate: Evaluate<O, T, A, B, E, R>;
     readonly aggregates: Array.NonEmptyReadonlyArray<Aggregate<A, B>>;
@@ -66,9 +69,9 @@ export type Evaluations<O = any, T = any, E = any, R = any> = Readonly<
  */
 export type EvaluationsBound = Evaluations<never, never>;
 
-/** The `result` type of one evaluation. */
-export type ResultOf<V> = V extends {
-    readonly schemas: {readonly result: {readonly Type: infer A}};
+/** The `actual` type of one evaluation. */
+export type ActualOf<V> = V extends {
+    readonly schemas: {readonly actual: {readonly Type: infer A}};
 }
     ? A
     : never;
@@ -92,7 +95,7 @@ type EvaluationsOf<O, T, V> = {
     readonly [K in keyof V]: Evaluation<
         O,
         T,
-        ResultOf<V[K]>,
+        ActualOf<V[K]>,
         ExpectedOf<V[K]>,
         Effect.Error<EvaluateEffect<V[K]>>,
         Effect.Services<EvaluateEffect<V[K]>>
@@ -115,7 +118,7 @@ export type CheckEvaluations<O, T, V> = V &
 export type TestResultOf<I, V> = {
     [K in keyof V & (string | number)]: TestResult<
         I,
-        ResultOf<V[K]>,
+        ActualOf<V[K]>,
         ExpectedOf<V[K]>,
         `${K}`
     >;
@@ -177,7 +180,7 @@ export type SelectedProgram<S> = Program<
 /**
  * Defines either one `program` or named `variants` that share cases, schemas,
  * and evaluations. A single program has the permanent variant ID `default`.
- * `Test.all` needs an explicit selection for named variants, even when there is
+ * `Test.execute` needs an explicit selection for named variants, even when there is
  * only one. CLI reporting commands select all configured variants by default.
  * Variant IDs must be non-empty, contain no commas, and not start with `run:`.
  * Editing a program keeps its history; changing its ID starts another history.
@@ -226,15 +229,15 @@ export type TestResult<
 > = {
     id: string;
     /** Hash of the original input and expected value, shared by all results of the case. */
-    hashTestCase: string;
+    caseHash: string;
     /** Name of the evaluation that produced this result. */
     evaluation: N;
     /** Zero-based position of the case in the suite. */
-    ordering: number;
+    caseIndex: number;
     label: Label;
-    score?: number;
+    measure?: number;
     input: I;
-    result: A;
+    actual: A;
     expected: B;
     tags: readonly string[];
 };
@@ -249,8 +252,8 @@ export type TestResultComparison<R extends TestResult = TestResult> =
     | {_tag: 'OnlyFrom'; from: R}
     | {_tag: 'OnlyTo'; to: R};
 
-/** The summary of one evaluation in one run. */
-export type EvaluationSummary = {
+/** The stats of one evaluation in one run. */
+export type EvaluationStats = {
     readonly evaluation: string;
     /** Results of this evaluation that passed the filter, one per case. */
     readonly cases: number;
@@ -276,16 +279,16 @@ export const selectVariant = internal.selectVariant;
  * `evaluate`, and the case stream, even when the variant ID is a literal.
  * Dies before reading any case when the suite's evaluations are invalid.
  */
-export const all = internal.all;
+export const execute = internal.execute;
 /**
- * Compares complete cached runs or committed snapshots without evaluating again.
+ * Compares complete cached runs or snapshots without evaluating again.
  * The suite's codecs must decode both runs and require no Effect services.
  *
  * Results match by case hash and evaluation. A match changes when its label,
- * score, result, or expected value changes. Rows follow `to` order, followed by
+ * measure, actual value, or expected value changes. Rows follow `to` order, followed by
  * rows found only in `from`, in `from` order. Empty complete runs are valid
  * comparison endpoints. Resolve missing baselines before calling. Both runs must
- * still exist in their stores; a cached attempt replaced by another execution
+ * still exist in their stores; a cached run replaced by another execution
  * cannot be read. Incompatible codecs fail with `TestValueError` or
  * `TestValueChanged`. Results of an
  * evaluation the suite no longer defines fail with `TestEvaluationNotFound`.
@@ -296,17 +299,17 @@ export const all = internal.all;
 export const compareRuns = internal.compareRuns;
 /**
  * Computes each evaluation's aggregates over all matching results in a complete
- * cached run or snapshot, including unchanged results. Returns one summary per
+ * cached run or snapshot, including unchanged results. Returns stats for each
  * evaluation of the suite, in declared order. An evaluation without results gets
  * `cases: 0`, and its aggregates finish from their initial state.
  * The suite's codecs must still read that run. Resolve a missing baseline before
  * calling; it differs from an empty run.
  */
-export const summarizeRun = internal.summarizeRun;
+export const computeRunStats = internal.computeRunStats;
 /**
- * Builds evaluation summaries while a run streams past. Calls `start` once per
+ * Builds evaluation stats while a run streams past. Calls `start` once per
  * aggregate per evaluation, so evaluations that share an `Aggregate` value keep
  * separate state. `add` accepts only results typed for one of the suite's
  * evaluations. Dies when the suite's evaluations are invalid.
  */
-export const makeRunAggregation = internal.makeRunAggregation;
+export const makeRunStats = internal.makeRunStats;

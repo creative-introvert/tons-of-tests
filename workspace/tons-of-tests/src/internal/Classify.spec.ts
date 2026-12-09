@@ -3,7 +3,7 @@ import {Option, Schema} from 'effect';
 
 import type * as Aggregate from '../Aggregate.js';
 import {precision, recall} from '../Classify.js';
-import {makeClassify, values} from './Classify.js';
+import {makeClassify, confusionLabels} from './Classify.js';
 
 const classify = makeClassify<unknown, unknown>({
     isEqual: Schema.toEquivalence(Schema.Unknown),
@@ -13,61 +13,61 @@ t.describe('makeClassify', () => {
     t.test.each([
         {
             description: 'both nil -> TN',
-            output: null,
+            actual: null,
             expected: null,
-            label: values.TN,
+            label: confusionLabels.TN,
         },
         {
             description: 'both nil (undefined) -> TN',
-            output: undefined,
+            actual: undefined,
             expected: undefined,
-            label: values.TN,
+            label: confusionLabels.TN,
         },
         {
             description: 'equal non-nil -> TP',
-            output: 1,
+            actual: 1,
             expected: 1,
-            label: values.TP,
+            label: confusionLabels.TP,
         },
         {
             description: 'equal objects -> TP',
-            output: {a: 1},
+            actual: {a: 1},
             expected: {a: 1},
-            label: values.TP,
+            label: confusionLabels.TP,
         },
         {
             description: 'unequal non-nil -> FP',
-            output: 2,
+            actual: 2,
             expected: 1,
-            label: values.FP,
+            label: confusionLabels.FP,
         },
         {
-            description: 'output present, expected nil -> FP',
-            output: 1,
+            description: 'actual present, expected nil -> FP',
+            actual: 1,
             expected: null,
-            label: values.FP,
+            label: confusionLabels.FP,
         },
         {
-            description: 'output nil, expected present -> FN',
-            output: null,
+            description: 'actual nil, expected present -> FN',
+            actual: null,
             expected: 1,
-            label: values.FN,
+            label: confusionLabels.FN,
         },
         {
-            description: 'output nil, expected present (undefined) -> FN',
-            output: undefined,
+            description: 'actual nil, expected present (undefined) -> FN',
+            actual: undefined,
             expected: 0,
-            label: values.FN,
+            label: confusionLabels.FN,
         },
-    ])('$description', ({output, expected, label}) => {
-        t.expect(classify(output, expected)).toBe(label);
+    ])('$description', ({actual, expected, label}) => {
+        t.expect(classify(actual, expected)).toBe(label);
     });
 });
 
 const run = (aggregate: Aggregate.Aggregate, labels: ReadonlyArray<string>) => {
     const fold = aggregate.start();
     for (const label of labels) {
-        fold.step({result: null, expected: null, label});
+        fold.step({actual: null, expected: null, label});
     }
     return {name: aggregate.name, value: fold.finish()};
 };

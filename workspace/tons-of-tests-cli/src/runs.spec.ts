@@ -7,10 +7,10 @@ import {effectNoDeps} from './index.js';
 
 /** Compares the whole number, as the suites did before evaluations. */
 const result = {
-    schemas: {result: Schema.Finite, expected: Schema.Finite},
+    schemas: {actual: Schema.Finite, expected: Schema.Finite},
     evaluate: (output: number, expected: number) =>
         Effect.succeed({
-            result: output,
+            actual: output,
             expected,
             label: output === expected ? 'TP' : 'FP',
         }),
@@ -18,7 +18,7 @@ const result = {
 };
 
 const config = {
-    dbPath: ':memory:',
+    snapshotPath: ':memory:',
     testSuite: {
         name: 'history',
         schemas: {
@@ -43,7 +43,10 @@ it.effect('lists descending pages without gaps and marks each baseline', () =>
             index =>
                 Effect.gen(function* () {
                     const {run} = yield* repository.withTestRun(
-                        {name: 'history', variant: index % 2 === 0 ? 'A' : 'B'},
+                        {
+                            suite: 'history',
+                            variant: index % 2 === 0 ? 'A' : 'B',
+                        },
                         () => Effect.void,
                     );
                     const [snapshot] = yield* repository.commitTestRuns([run]);
@@ -52,7 +55,7 @@ it.effect('lists descending pages without gaps and marks each baseline', () =>
         );
         yield* repository.commitTestRuns([saved[4], saved[55]]);
         yield* repository.withTestRun(
-            {name: 'history', variant: 'A'},
+            {suite: 'history', variant: 'A'},
             () => Effect.void,
         );
         const lines: string[] = [];

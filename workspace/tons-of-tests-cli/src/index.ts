@@ -40,14 +40,14 @@ export const buildLayer = <I, O, T, V extends PT.Test.EvaluationsBound, S>(
                 const path = yield* Path.Path;
                 const digest = yield* Digest.Digest;
                 const workingDirectory = path.resolve('.');
-                const dbPath =
-                    config.dbPath === ':memory:'
+                const snapshotPath =
+                    config.snapshotPath === ':memory:'
                         ? ':memory:'
-                        : path.resolve(workingDirectory, config.dbPath);
+                        : path.resolve(workingDirectory, config.snapshotPath);
                 const snapshotIdentity =
-                    dbPath === ':memory:'
+                    snapshotPath === ':memory:'
                         ? `:memory:${workingDirectory}`
-                        : dbPath;
+                        : snapshotPath;
                 const cachePath =
                     config.cachePath === ':memory:'
                         ? ':memory:'
@@ -64,7 +64,7 @@ export const buildLayer = <I, O, T, V extends PT.Test.EvaluationsBound, S>(
                           : path.resolve(workingDirectory, config.cachePath);
 
                 return PT.TestRepository.TestRepository.layer({
-                    dbPath,
+                    snapshotPath,
                     cachePath,
                     snapshotIdentity,
                 });
@@ -230,7 +230,7 @@ export const getBaselineRun = <
             variant,
         );
         const baseline = yield* repo.getBaselineTestRun({
-            name: config.testSuite.name,
+            suite: config.testSuite.name,
             variant: selected.name,
         });
         return Option.getOrNull(baseline);

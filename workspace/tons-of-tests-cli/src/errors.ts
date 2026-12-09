@@ -35,11 +35,11 @@ type Diagnostic = {
     readonly nextSteps: ReadonlyArray<string>;
 };
 
-const listRuns = 'Run the `runs` command to list saved run IDs.';
+const listRuns = 'Run the `runs` command to list snapshot IDs.';
 
 const diagnose = (
     error: KnownFailure,
-    config: Pick<AppConfigShape, 'dbPath'>,
+    config: Pick<AppConfigShape, 'snapshotPath'>,
 ): Diagnostic => {
     switch (error._tag) {
         case 'InvalidCommandOptions':
@@ -73,7 +73,7 @@ const diagnose = (
         case 'TestRunNotFound':
             return error.store === 'snapshot'
                 ? {
-                      details: [['Snapshot file', config.dbPath]],
+                      details: [['Snapshot file', config.snapshotPath]],
                       nextSteps: [listRuns],
                   }
                 : {details: [], nextSteps: ['Run the tests again.']};
@@ -88,7 +88,7 @@ const diagnose = (
             return {details: [], nextSteps: [listRuns]};
         case 'TestBaselineNotFound':
             return {
-                details: [['Snapshot file', config.dbPath]],
+                details: [['Snapshot file', config.snapshotPath]],
                 nextSteps: [
                     `Run \`commit --variant ${error.variant}\` to save a baseline.`,
                     listRuns,
@@ -116,7 +116,7 @@ const diagnose = (
                         : error.operation === 'decode'
                           ? [
                                 'The schema may have changed since this run was saved. Run the tests again without --cached.',
-                                'To read older saved runs, restore the schema they were saved with.',
+                                'To read older snapshots, restore the schema they were saved with.',
                             ]
                           : [
                                 'Change the schema so that it can decode the JSON it encodes.',
@@ -137,7 +137,7 @@ const diagnose = (
                 ],
                 nextSteps: [
                     error.store === 'snapshot'
-                        ? 'Move the file aside, or set dbPath to a new file. tons-of-tests does not upgrade old files.'
+                        ? 'Move the file aside, or set snapshotPath to a new file. tons-of-tests does not upgrade old files.'
                         : 'Delete the cache file and try again.',
                 ],
             };
@@ -156,7 +156,7 @@ const indent = (text: string, prefix: string) =>
 
 const renderFailure = (
     error: KnownFailure,
-    config: Pick<AppConfigShape, 'dbPath'>,
+    config: Pick<AppConfigShape, 'snapshotPath'>,
 ): string => {
     const {details, nextSteps} = diagnose(error, config);
     return [
@@ -184,7 +184,7 @@ const renderFailure = (
 /** Prints the failure for a person and sets exit code 1. */
 export const reportFailure = (
     error: KnownFailure,
-    config: Pick<AppConfigShape, 'dbPath'>,
+    config: Pick<AppConfigShape, 'snapshotPath'>,
 ): Effect.Effect<void> =>
     Console.error(renderFailure(error, config)).pipe(
         Effect.andThen(

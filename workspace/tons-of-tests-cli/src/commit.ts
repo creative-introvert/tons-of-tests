@@ -40,12 +40,12 @@ export const _commit = Effect.fnUntraced(function* <
                   variant =>
                       Effect.gen(function* () {
                           const latest = yield* repository.getLatestTestRun({
-                              name: testSuite.name,
+                              suite: testSuite.name,
                               variant,
                           });
                           if (Option.isNone(latest))
                               return yield* new PT.Error.TestRunNotCached({
-                                  testSuiteName: testSuite.name,
+                                  suite: testSuite.name,
                                   variant,
                               });
                           return latest.value;
@@ -54,7 +54,7 @@ export const _commit = Effect.fnUntraced(function* <
     const committed = yield* repository.commitTestRuns(selections);
     for (const saved of committed) {
         yield* Console.log(
-            `Committed ${saved.name} / ${saved.variant} / run:${saved.id}.`,
+            `Committed ${saved.suite} / ${saved.variant} / run:${saved.id}.`,
         );
     }
 });
@@ -70,6 +70,6 @@ export const commit = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
         }),
     ).pipe(
         Command.withDescription(
-            'Save the exact cached results for all configured variants and select them as baselines. Every selected attempt must be complete; save all or none. Runs no programs. Use --variant to select one, or --run to restore a saved baseline.',
+            'Save the exact cached results for all configured variants and select them as baselines. Every selected cached run must be complete; save all or none. Runs no programs. Use --variant to select one, or --run to restore a saved baseline.',
         ),
     );

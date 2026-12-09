@@ -13,8 +13,8 @@ import {
 import * as Aggregate from '../Aggregate.js';
 import * as Classify from '../Classify.js';
 import * as Label from '../Label.js';
-import * as Score from '../Score.js';
-import type {EvaluationSummary, TestResult} from '../Test.js';
+import * as Measure from '../Measure.js';
+import type {EvaluationStats, TestResult} from '../Test.js';
 import * as Test from '../Test.js';
 import {
     TestRepository,
@@ -24,13 +24,13 @@ import {
 import {NEGATIVE, NEUTRAL, POSITIVE} from '../Valence.js';
 import {makeSha256, resultKey} from './Test.js';
 
-const numberValues = {result: Schema.Finite, expected: Schema.Finite};
+const numberValues = {actual: Schema.Finite, expected: Schema.Finite};
 
 const answer: Test.Evaluation<number, number, number, number> = {
     schemas: numberValues,
     evaluate: (output, expected) =>
         Effect.succeed({
-            result: output,
+            actual: output,
             expected,
             label: output === expected ? 'TP' : 'FP',
         }),
@@ -46,40 +46,40 @@ const numberSuite = {
 /** A result of a case whose expected value equals its input. */
 const mkResult = ({
     input,
-    result = input,
+    actual = input,
     evaluation = 'answer',
     label = 'TP',
-    ordering = 0,
+    caseIndex = 0,
 }: {
     input: number;
-    result?: number;
+    actual?: number;
     evaluation?: string;
     label?: string;
-    ordering?: number;
+    caseIndex?: number;
 }): TestResult<number, number, number> => {
-    const hashTestCase = makeSha256({input, expected: input});
+    const caseHash = makeSha256({input, expected: input});
     return {
         id: makeSha256({
-            hashTestCase,
+            caseHash,
             evaluation,
             label,
             input,
-            result,
+            actual,
             expected: input,
         }),
-        hashTestCase,
+        caseHash,
         evaluation,
-        ordering,
+        caseIndex,
         label,
         input,
-        result,
+        actual,
         expected: input,
         tags: [],
     };
 };
 
 const saveRun = <I>(
-    selection: Pick<TestRun, 'name' | 'variant'>,
+    selection: Pick<TestRun, 'suite' | 'variant'>,
     results: ReadonlyArray<TestResult<I>>,
     suite: TestResultSchemas<I>,
 ) =>
@@ -92,7 +92,7 @@ const saveRun = <I>(
     });
 
 /** Drops `format`, which only compares by reference. */
-const view = (summaries: ReadonlyArray<EvaluationSummary>) =>
+const view = (summaries: ReadonlyArray<EvaluationStats>) =>
     summaries.map(({evaluation, cases, aggregates}) => ({
         evaluation,
         cases,
@@ -115,13 +115,13 @@ t.describe('variant selection', () => {
                     program,
                 };
                 const selected = yield* Test.selectVariant(suite, variant);
-                const results = yield* Test.all(suite, {variant}).pipe(
+                const results = yield* Test.execute(suite, {variant}).pipe(
                     Stream.runCollect,
                 );
                 t.expect(selected).toEqual({name: 'default', program});
                 t.expect(
-                    results.map(({result, label}) => ({result, label})),
-                ).toEqual([{result: 1, label: 'TP'}]);
+                    results.map(({actual, label}) => ({actual, label})),
+                ).toEqual([{actual: 1, label: 'TP'}]);
             }),
     );
 
@@ -167,10 +167,9 @@ t.describe('variant selection', () => {
                     suite,
                     variant,
                 ).pipe(Effect.flip);
-                const executionError = yield* Test.all(suite, {variant}).pipe(
-                    Stream.runDrain,
-                    Effect.flip,
-                );
+                const executionError = yield* Test.execute(suite, {
+                    variant,
+                }).pipe(Stream.runDrain, Effect.flip);
                 t.expect({
                     selection: selectionError._tag,
                     execution: executionError._tag,
@@ -224,7 +223,7 @@ t.describe('variant selection', () => {
                         programs++;
                         return input;
                     });
-                const exit = yield* Test.all(
+                const exit = yield* Test.execute(
                     {
                         ...numberSuite,
                         testCases: Stream.fromEffect(
@@ -271,7 +270,7 @@ t.describe('variant selection', () => {
                         ? {...shared, program, variants: {A: {program}}}
                         : shared;
                 // @ts-expect-error JavaScript callers can supply both forms or neither.
-                const output = Test.all(suite, {variant: 'A'});
+                const output = Test.execute(suite, {variant: 'A'});
                 const exit = yield* output.pipe(Stream.runDrain, Effect.exit);
                 t.expect({defect: Exit.hasDies(exit), cases, programs}).toEqual(
                     {defect: true, cases: 0, programs: 0},
@@ -308,25 +307,25 @@ t.describe('variant selection', () => {
                         },
                     },
                 };
-                const first = yield* Test.all(suite, {variant: 'A'}).pipe(
+                const first = yield* Test.execute(suite, {variant: 'A'}).pipe(
                     Stream.runCollect,
                 );
                 t.expect(calls).toEqual(['A:1', 'A:2']);
-                const second = yield* Test.all(suite, {variant: 'B'}).pipe(
+                const second = yield* Test.execute(suite, {variant: 'B'}).pipe(
                     Stream.runCollect,
                 );
                 t.expect(calls).toEqual(['A:1', 'A:2', 'B:1', 'B:2']);
                 t.expect(
-                    first.map(({result, label}) => ({result, label})),
+                    first.map(({actual, label}) => ({actual, label})),
                 ).toEqual([
-                    {result: 2, label: 'TP'},
-                    {result: 4, label: 'TP'},
+                    {actual: 2, label: 'TP'},
+                    {actual: 4, label: 'TP'},
                 ]);
                 t.expect(
-                    second.map(({result, label}) => ({result, label})),
+                    second.map(({actual, label}) => ({actual, label})),
                 ).toEqual([
-                    {result: 3, label: 'FP'},
-                    {result: 6, label: 'FP'},
+                    {actual: 3, label: 'FP'},
+                    {actual: 6, label: 'FP'},
                 ]);
                 t.expect(first.map(resultKey)).toEqual(second.map(resultKey));
             }),
@@ -352,7 +351,7 @@ t.describe('all', () => {
                     {input: 2, expected: 4, tags: ['duplicate']},
                 ];
                 let calls = 0;
-                const results = Test.all(
+                const results = Test.execute(
                     {
                         ...numberSuite,
                         testCases:
@@ -372,24 +371,24 @@ t.describe('all', () => {
                 t.expect({
                     calls,
                     runs: [first, second].map(rows =>
-                        rows.map(({input, expected, ordering, tags}) => ({
+                        rows.map(({input, expected, caseIndex, tags}) => ({
                             input,
                             expected,
-                            ordering,
+                            caseIndex,
                             tags,
                         })),
                     ),
                 }).toEqual({
                     calls: 6,
                     runs: Array.from({length: 2}, () => [
-                        {input: 1, expected: 2, ordering: 0, tags: ['first']},
+                        {input: 1, expected: 2, caseIndex: 0, tags: ['first']},
                         {
                             input: 1,
                             expected: 3,
-                            ordering: 2,
+                            caseIndex: 2,
                             tags: ['different expectation'],
                         },
-                        {input: 2, expected: 4, ordering: 3, tags: ['second']},
+                        {input: 2, expected: 4, caseIndex: 3, tags: ['second']},
                     ]),
                 });
             }),
@@ -398,21 +397,21 @@ t.describe('all', () => {
     t.it.effect.each([
         {source: 'array', testCases: cases},
         {source: 'stream', testCases: Stream.fromIterable(cases)},
-    ])('$source test cases keep source ordering', ({testCases}) =>
+    ])('$source test cases keep source order', ({testCases}) =>
         Effect.gen(function* () {
-            const results = yield* Test.all({
+            const results = yield* Test.execute({
                 ...numberSuite,
                 testCases,
                 program: (input: number) => Effect.succeed(input * 2),
             }).pipe(Stream.runCollect);
 
-            t.expectTypeOf(results[0].result).toEqualTypeOf<number>();
+            t.expectTypeOf(results[0].actual).toEqualTypeOf<number>();
             t.expect(
-                results.map(({input, ordering}) => ({input, ordering})),
+                results.map(({input, caseIndex}) => ({input, caseIndex})),
             ).toEqual([
-                {input: 1, ordering: 0},
-                {input: 2, ordering: 1},
-                {input: 3, ordering: 2},
+                {input: 1, caseIndex: 0},
+                {input: 2, caseIndex: 1},
+                {input: 3, caseIndex: 2},
             ]);
         }),
     );
@@ -432,7 +431,7 @@ t.describe('all', () => {
                             return answer.evaluate(output, expected);
                         }),
                 });
-                const results = yield* Test.all(
+                const results = yield* Test.execute(
                     {
                         ...numberSuite,
                         testCases: [1, 2, 3].map(n => ({
@@ -453,8 +452,8 @@ t.describe('all', () => {
                 ).pipe(Stream.runCollect);
                 t.expect({
                     calls,
-                    results: results.map(({ordering, evaluation}) => [
-                        ordering,
+                    results: results.map(({caseIndex, evaluation}) => [
+                        caseIndex,
                         evaluation,
                     ]),
                 }).toEqual({
@@ -476,7 +475,7 @@ t.describe('all', () => {
             const firstStarted = yield* Deferred.make<void>();
             const releaseFirst = yield* Deferred.make<void>();
             let secondStarted = false;
-            const fiber = yield* Test.all({
+            const fiber = yield* Test.execute({
                 ...numberSuite,
                 testCases: [{input: 1, expected: 1}],
                 program: (input: number) => Effect.succeed(input),
@@ -524,7 +523,7 @@ t.describe('all', () => {
                 const failure = {_tag: 'JudgeUnavailable'} as const;
                 const emitted: Array<readonly [number, string]> = [];
                 const thirdOutputs: number[] = [];
-                const error = yield* Test.all({
+                const error = yield* Test.execute({
                     ...numberSuite,
                     testCases: [
                         {input: 1, expected: 1},
@@ -550,9 +549,9 @@ t.describe('all', () => {
                         },
                     },
                 }).pipe(
-                    Stream.tap(({ordering, evaluation}) =>
+                    Stream.tap(({caseIndex, evaluation}) =>
                         Effect.sync(() => {
-                            emitted.push([ordering, evaluation]);
+                            emitted.push([caseIndex, evaluation]);
                         }),
                     ),
                     Stream.runDrain,
@@ -640,10 +639,10 @@ t.describe('all', () => {
                     evaluations,
                 };
                 // JavaScript callers can supply invalid evaluations.
-                const untypedAll = Test.all as (
+                const untypedAll = Test.execute as (
                     suite: unknown,
                 ) => Stream.Stream<unknown, unknown>;
-                const untypedAggregation = Test.makeRunAggregation as (
+                const untypedAggregation = Test.makeRunStats as (
                     suite: unknown,
                 ) => Effect.Effect<unknown>;
                 const all = yield* untypedAll(suite).pipe(
@@ -677,8 +676,10 @@ t.describe('all', () => {
                     program: (input: number) => Effect.succeed(input),
                     evaluations: {first: answer, second: answer},
                 };
-                const first = yield* Test.all(suite).pipe(Stream.runCollect);
-                const second = yield* Test.all({
+                const first = yield* Test.execute(suite).pipe(
+                    Stream.runCollect,
+                );
+                const second = yield* Test.execute({
                     ...suite,
                     evaluations: {second: answer, first: answer},
                 }).pipe(Stream.runCollect);
@@ -696,7 +697,7 @@ t.describe('all', () => {
         Effect.gen(function* () {
             const failure = {_tag: 'InferenceError'} as const;
             let evaluations = 0;
-            const result = yield* Test.all({
+            const result = yield* Test.execute({
                 ...numberSuite,
                 testCases: [{input: 1, expected: 1}],
                 program: (_input: number) => Effect.fail(failure),
@@ -731,7 +732,7 @@ t.describe('all', () => {
                 ]);
                 const output = {_tag: 'Timeout'} as const;
                 const evaluated: (typeof Output.Type)[] = [];
-                const results = yield* Test.all({
+                const results = yield* Test.execute({
                     ...numberSuite,
                     testCases: [{input: 1, expected: 1}],
                     program: (_input: number) =>
@@ -742,12 +743,12 @@ t.describe('all', () => {
                         ),
                     evaluations: {
                         answer: {
-                            schemas: {result: Output, expected: Schema.Finite},
-                            evaluate: (result, expected) =>
+                            schemas: {actual: Output, expected: Schema.Finite},
+                            evaluate: (actual, expected) =>
                                 Effect.sync(() => {
-                                    evaluated.push(result);
+                                    evaluated.push(actual);
                                     return {
-                                        result,
+                                        actual,
                                         expected,
                                         label: 'failure-timeout',
                                     };
@@ -760,13 +761,13 @@ t.describe('all', () => {
                 }).pipe(Stream.runCollect);
                 t.expect({
                     evaluated,
-                    results: results.map(({result, label}) => ({
-                        result,
+                    results: results.map(({actual, label}) => ({
+                        actual,
                         label,
                     })),
                 }).toEqual({
                     evaluated: [output],
-                    results: [{result: output, label: 'failure-timeout'}],
+                    results: [{actual: output, label: 'failure-timeout'}],
                 });
             }),
     );
@@ -787,61 +788,61 @@ t.describe('saved run comparison', () => {
                     evaluations: Object.fromEntries(
                         [
                             'equal',
-                            'result',
+                            'actual',
                             'expected',
                             'removed',
                             'label',
                             'added',
                         ].map(name => [
                             name,
-                            {schemas: {result: Value, expected: Value}},
+                            {schemas: {actual: Value, expected: Value}},
                         ]),
                     ),
                 };
                 const fromResults = [
-                    ...['equal', 'result', 'expected', 'removed'].map(
+                    ...['equal', 'actual', 'expected', 'removed'].map(
                         evaluation => mkResult({input: 1, evaluation}),
                     ),
-                    mkResult({input: 2, evaluation: 'label', ordering: 1}),
-                    mkResult({input: 3, evaluation: 'equal', ordering: 2}),
+                    mkResult({input: 2, evaluation: 'label', caseIndex: 1}),
+                    mkResult({input: 3, evaluation: 'equal', caseIndex: 2}),
                 ];
                 const toResults: TestResult<number, number, number>[] = [
                     {
                         ...fromResults[4],
                         id: 'changed-label',
                         label: 'FP',
-                        ordering: 0,
+                        caseIndex: 0,
                     },
-                    mkResult({input: 4, evaluation: 'equal', ordering: 1}),
+                    mkResult({input: 4, evaluation: 'equal', caseIndex: 1}),
                     {
                         ...fromResults[0],
                         id: 'equivalent-values',
-                        result: -1,
+                        actual: -1,
                         expected: -1,
                         tags: ['new-tag'],
-                        ordering: 2,
+                        caseIndex: 2,
                     },
                     {
                         ...fromResults[1],
-                        id: 'changed-result',
-                        result: 2,
-                        ordering: 2,
+                        id: 'changed-actual',
+                        actual: 2,
+                        caseIndex: 2,
                     },
                     {
                         ...fromResults[2],
                         id: 'changed-expected',
                         expected: 3,
-                        ordering: 2,
+                        caseIndex: 2,
                     },
-                    mkResult({input: 1, evaluation: 'added', ordering: 2}),
+                    mkResult({input: 1, evaluation: 'added', caseIndex: 2}),
                 ];
                 const from = yield* saveRun(
-                    {name: 'comparison', variant: 'A'},
+                    {suite: 'comparison', variant: 'A'},
                     fromResults,
                     suite,
                 );
                 const to = yield* saveRun(
-                    {name: 'comparison', variant: 'B'},
+                    {suite: 'comparison', variant: 'B'},
                     toResults.toReversed(),
                     suite,
                 );
@@ -898,15 +899,15 @@ t.describe('saved run comparison', () => {
     t.it.effect('keeps additions and removals across result batches', () =>
         Effect.gen(function* () {
             const rows = Array.from({length: 125}, (_, index) =>
-                mkResult({input: index, ordering: index}),
+                mkResult({input: index, caseIndex: index}),
             );
             const from = yield* saveRun(
-                {name: 'batches', variant: 'A'},
+                {suite: 'batches', variant: 'A'},
                 rows.slice(0, 110),
                 numberSuite,
             );
             const to = yield* saveRun(
-                {name: 'batches', variant: 'B'},
+                {suite: 'batches', variant: 'B'},
                 rows
                     .slice(50)
                     .filter(({input}) => input !== 70 && input !== 105),
@@ -936,7 +937,7 @@ t.describe('saved run comparison', () => {
         }).pipe(Effect.provide(TestRepository.TestLayer)),
     );
 
-    type Outcome = {label: string; score?: number};
+    type Outcome = {label: string; measure?: number};
 
     t.it.effect.each<{
         change: string;
@@ -951,21 +952,21 @@ t.describe('saved run comparison', () => {
             changed: false,
         },
         {
-            change: 'nothing, with a score',
-            from: {label: 'TP', score: 1},
-            to: {label: 'TP', score: 1},
+            change: 'nothing, with a measure',
+            from: {label: 'TP', measure: 1},
+            to: {label: 'TP', measure: 1},
             changed: false,
         },
         {
-            change: 'only the score',
-            from: {label: 'TP', score: 1},
-            to: {label: 'TP', score: 2},
+            change: 'only the measure',
+            from: {label: 'TP', measure: 1},
+            to: {label: 'TP', measure: 2},
             changed: true,
         },
         {
-            change: 'a score that appears',
+            change: 'a measure that appears',
             from: {label: 'TP'},
-            to: {label: 'TP', score: 0},
+            to: {label: 'TP', measure: 0},
             changed: true,
         },
         {
@@ -986,7 +987,7 @@ t.describe('saved run comparison', () => {
             Effect.gen(function* () {
                 const save = Effect.fnUntraced(function* (
                     variant: string,
-                    {label, score}: Outcome,
+                    {label, measure}: Outcome,
                 ) {
                     const suite = {
                         ...numberSuite,
@@ -995,21 +996,21 @@ t.describe('saved run comparison', () => {
                         evaluations: {
                             answer: {
                                 ...answer,
-                                evaluate: (result: number, expected: number) =>
+                                evaluate: (actual: number, expected: number) =>
                                     Effect.succeed({
-                                        result,
+                                        actual,
                                         expected,
                                         label,
-                                        score,
+                                        measure,
                                     }),
                             },
                         },
                     };
-                    const results = yield* Test.all(suite).pipe(
+                    const results = yield* Test.execute(suite).pipe(
                         Stream.runCollect,
                     );
                     return yield* saveRun(
-                        {name: 'score-comparison', variant},
+                        {suite: 'measure-comparison', variant},
                         results,
                         suite,
                     );
@@ -1039,14 +1040,14 @@ t.it.effect(
         Effect.gen(function* () {
             const repository = yield* TestRepository;
             const cachedResult = mkResult({input: 1});
-            const snapshotResult = mkResult({input: 1, result: 2, label: 'FP'});
+            const snapshotResult = mkResult({input: 1, actual: 2, label: 'FP'});
             const cache = yield* saveRun(
-                {name: 'store-routing', variant: 'A'},
+                {suite: 'store-routing', variant: 'A'},
                 [cachedResult],
                 numberSuite,
             );
             const otherCache = yield* saveRun(
-                {name: 'store-routing', variant: 'B'},
+                {suite: 'store-routing', variant: 'B'},
                 [snapshotResult],
                 numberSuite,
             );
@@ -1058,7 +1059,7 @@ t.it.effect(
                 suite: numberSuite,
             }).pipe(Stream.runCollect);
             const summaries = yield* Effect.forEach([cache, snapshot], run =>
-                Test.summarizeRun({run, suite: numberSuite}),
+                Test.computeRunStats({run, suite: numberSuite}),
             );
             t.expect({comparisons, summaries: summaries.map(view)}).toEqual({
                 comparisons: [
@@ -1087,9 +1088,9 @@ t.it.effect(
 );
 
 t.describe('saved run summaries', () => {
-    const scores: Test.Evaluation<number, number, number, number> = {
+    const measures: Test.Evaluation<number, number, number, number> = {
         ...answer,
-        aggregates: [Score.count(), Score.median()],
+        aggregates: [Measure.count(), Measure.median()],
     };
 
     t.it.effect(
@@ -1101,12 +1102,12 @@ t.describe('saved run summaries', () => {
                     valence: NEGATIVE,
                     evaluate: (output, expected) =>
                         Effect.succeed({
-                            result: output,
+                            actual: output,
                             expected,
                             label: 'TP',
-                            score: Math.abs(output - expected),
+                            measure: Math.abs(output - expected),
                         }),
-                    aggregates: [Score.median(), Score.max()],
+                    aggregates: [Measure.median(), Measure.max()],
                 };
                 const suite = {
                     ...numberSuite,
@@ -1119,14 +1120,16 @@ t.describe('saved run summaries', () => {
                     program: (input: number) => Effect.succeed(input),
                     evaluations: {answer, error},
                 };
-                const results = yield* Test.all(suite).pipe(Stream.runCollect);
+                const results = yield* Test.execute(suite).pipe(
+                    Stream.runCollect,
+                );
                 const run = yield* saveRun(
-                    {name: 'summary', variant: 'A'},
+                    {suite: 'summary', variant: 'A'},
                     results,
                     suite,
                 );
-                const all = yield* Test.summarizeRun({run, suite});
-                const tagged = yield* Test.summarizeRun({
+                const all = yield* Test.computeRunStats({run, suite});
+                const tagged = yield* Test.computeRunStats({
                     run,
                     suite,
                     predicate: result => result.tags.includes('b'),
@@ -1176,17 +1179,17 @@ t.describe('saved run summaries', () => {
         'keeps separate state when two evaluations use one aggregate value',
         () =>
             Effect.gen(function* () {
-                const shared = Score.max();
+                const shared = Measure.max();
                 const scaled = (
                     factor: number,
                 ): Test.Evaluation<number, number, number, number> => ({
                     ...answer,
                     evaluate: (output, expected) =>
                         Effect.succeed({
-                            result: output,
+                            actual: output,
                             expected,
                             label: 'TP',
-                            score: output * factor,
+                            measure: output * factor,
                         }),
                     aggregates: [shared],
                 });
@@ -1196,13 +1199,13 @@ t.describe('saved run summaries', () => {
                     program: (input: number) => Effect.succeed(input),
                     evaluations: {low: scaled(1), high: scaled(10)},
                 };
-                const aggregation = yield* Test.makeRunAggregation(suite);
-                yield* Test.all(suite).pipe(
+                const stats = yield* Test.makeRunStats(suite);
+                yield* Test.execute(suite).pipe(
                     Stream.runForEach(result =>
-                        Effect.sync(() => aggregation.add(result)),
+                        Effect.sync(() => stats.add(result)),
                     ),
                 );
-                t.expect(view(aggregation.finish())).toEqual(
+                t.expect(view(stats.finish())).toEqual(
                     [
                         {evaluation: 'low', max: 3},
                         {evaluation: 'high', max: 30},
@@ -1230,27 +1233,27 @@ t.describe('saved run summaries', () => {
                     testCases: [{input: 1, expected: 1}],
                     program: (input: number) => Effect.succeed(input),
                 };
-                const suite = {...older, evaluations: {answer, scores}};
+                const suite = {...older, evaluations: {answer, measures}};
                 const olderRun = yield* saveRun(
-                    {name: 'added-evaluation', variant: 'A'},
-                    yield* Test.all(older).pipe(Stream.runCollect),
+                    {suite: 'added-evaluation', variant: 'A'},
+                    yield* Test.execute(older).pipe(Stream.runCollect),
                     older,
                 );
                 const emptyRun = yield* saveRun(
-                    {name: 'added-evaluation', variant: 'B'},
+                    {suite: 'added-evaluation', variant: 'B'},
                     [],
                     suite,
                 );
                 const summaries = yield* Effect.forEach(
                     [olderRun, emptyRun],
-                    run => Test.summarizeRun({run, suite}),
+                    run => Test.computeRunStats({run, suite}),
                 );
-                const noScores = {
-                    evaluation: 'scores',
+                const noMeasures = {
+                    evaluation: 'measures',
                     cases: 0,
                     aggregates: [
                         {
-                            name: 'scored',
+                            name: 'count',
                             valence: NEUTRAL,
                             value: Option.some(0),
                         },
@@ -1281,7 +1284,7 @@ t.describe('saved run summaries', () => {
                                 },
                             ],
                         },
-                        noScores,
+                        noMeasures,
                     ]),
                     emptyComparison: [],
                 });
@@ -1294,7 +1297,7 @@ t.describe('saved run summaries', () => {
             Effect.gen(function* () {
                 const repository = yield* TestRepository;
                 const complete = yield* saveRun(
-                    {name: 'complete', variant: 'A'},
+                    {suite: 'complete', variant: 'A'},
                     [],
                     numberSuite,
                 );
@@ -1303,11 +1306,11 @@ t.describe('saved run summaries', () => {
                         const run = TestRun.make({
                             store: saved.store,
                             id: saved.id,
-                            name: saved.name,
+                            suite: saved.suite,
                             variant: saved.variant,
                             state: 'Complete',
                         });
-                        const summary = yield* Test.summarizeRun({
+                        const summary = yield* Test.computeRunStats({
                             run,
                             suite: numberSuite,
                         }).pipe(Effect.flip);
@@ -1324,26 +1327,26 @@ t.describe('saved run summaries', () => {
                         t.expect([summary, from, to]).toMatchObject(
                             Array.from({length: 3}, () => ({
                                 _tag: 'TestRunIncomplete',
-                                testRunId: saved.id,
-                                testSuiteName: saved.name,
+                                runId: saved.id,
+                                suite: saved.suite,
                                 variant: saved.variant,
                             })),
                         );
                     });
                 if (state === 'Running') {
                     yield* repository.withTestRun(
-                        {name: 'incomplete', variant: 'A'},
+                        {suite: 'incomplete', variant: 'A'},
                         check,
                     );
                 } else {
                     yield* repository
-                        .withTestRun({name: 'incomplete', variant: 'A'}, () =>
+                        .withTestRun({suite: 'incomplete', variant: 'A'}, () =>
                             Effect.fail('failed'),
                         )
                         .pipe(Effect.flip);
                     const failed = Option.getOrThrow(
                         yield* repository.getLatestTestRun({
-                            name: 'incomplete',
+                            suite: 'incomplete',
                             variant: 'A',
                         }),
                     );

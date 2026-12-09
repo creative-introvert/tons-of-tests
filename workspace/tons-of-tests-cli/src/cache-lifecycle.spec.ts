@@ -6,11 +6,11 @@ import {ChildProcess, ChildProcessSpawner} from 'effect/process';
 
 const Result = Schema.Struct({
     id: Schema.String,
-    hashTestCase: Schema.String,
+    caseHash: Schema.String,
     evaluation: Schema.String,
-    ordering: Schema.Int,
+    caseIndex: Schema.Int,
     input: Schema.Finite,
-    result: Schema.Finite,
+    actual: Schema.Finite,
     expected: Schema.Finite,
     label: Schema.String,
     tags: Schema.Array(Schema.String),
@@ -42,7 +42,7 @@ const runFixture = Effect.fn(function* (
     directory: string,
     commands: readonly (readonly string[])[],
     options: {
-        dbPath?: string;
+        snapshotPath?: string;
         cachePath?: string;
         mode?: 'normal' | 'forbid-execution' | 'fail-B' | 'report-failure';
         offset?: number;
@@ -67,7 +67,7 @@ const runFixture = Effect.fn(function* (
                 JSON.stringify({
                     directory,
                     commands,
-                    dbPath: 'snapshots.sqlite',
+                    snapshotPath: 'snapshots.sqlite',
                     mode: 'forbid-execution',
                     offset: 0,
                     readBaseline: false,
@@ -166,7 +166,7 @@ it.live(
                 committed.snapshots.map(({run, results}) => ({
                     variant: run.variant,
                     store: run.store,
-                    results: results.map(result => result.result),
+                    results: results.map(result => result.actual),
                 })),
             ).toEqual([
                 {variant: 'B', store: 'snapshot', results: [101, 102, 103]},
@@ -228,7 +228,7 @@ it.live(
             expect(fresh.commands).toEqual([{error: null, count: null}]);
             expect(
                 fresh.cache.map(entry =>
-                    entry?.results.map(result => result.result),
+                    entry?.results.map(result => result.actual),
                 ),
             ).toEqual([
                 [11, 12, 13],
@@ -365,18 +365,18 @@ it.live(
             const path = yield* Path.Path;
             const directory = yield* fs.makeTempDirectoryScoped();
             const first = yield* runFixture(directory, [['summarize']], {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 mode: 'normal',
             });
             const committed = yield* runFixture(directory, [['commit']], {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
             });
             expect(committed.commands).toEqual([{error: null, count: null}]);
             expect(committed.snapshots).toHaveLength(2);
             const reused = yield* runFixture(
                 directory,
                 [['diff', '--cached', '--exit-on-diff']],
-                {dbPath: ':memory:', readBaseline: true},
+                {snapshotPath: ':memory:', readBaseline: true},
             );
             expect({
                 commands: reused.commands,
@@ -419,7 +419,7 @@ it.live(
                     ['commit'],
                     ['diff', '--cached', '--exit-on-diff'],
                 ],
-                {dbPath: ':memory:', mode: 'normal'},
+                {snapshotPath: ':memory:', mode: 'normal'},
             );
             expect(result.commands).toEqual([
                 {error: null, count: null},

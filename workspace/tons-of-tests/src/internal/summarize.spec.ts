@@ -15,10 +15,10 @@ const suite = {
     schemas: {testCase: {input: Schema.Finite}},
     evaluations: {
         error: {
-            schemas: {result: Schema.Finite, expected: Schema.Finite},
+            schemas: {actual: Schema.Finite, expected: Schema.Finite},
             valence: NEGATIVE,
             evaluate: (output: number, expected: number) =>
-                Effect.succeed({result: output, expected, label: 'TP'}),
+                Effect.succeed({actual: output, expected, label: 'TP'}),
             aggregates: [
                 Classify.precision(),
                 Label.count({label: 'timeout', valence: NEGATIVE}),
@@ -31,12 +31,12 @@ const result = (
     overrides: Partial<TestResult<number, number, number>> = {},
 ): TestResult<number, number, number> => ({
     id: 'id',
-    hashTestCase: 'case',
+    caseHash: 'case',
     evaluation: 'error',
-    ordering: 0,
+    caseIndex: 0,
     label: 'TP',
     input: 1,
-    result: 1,
+    actual: 1,
     expected: 1,
     tags: [],
     ...overrides,
@@ -94,18 +94,18 @@ it.effect.each([
     ({label, matched, fresh}) =>
         Effect.gen(function* () {
             const rows = yield* readTable(
-                Show.prepareSummary(
+                Show.prepareResults(
                     Stream.make(
                         {
-                            testResult: result({label}),
-                            previousTestResult: Option.some(result({label})),
+                            result: result({label}),
+                            baselineResult: Option.some(result({label})),
                         },
                         {
-                            testResult: result({label}),
-                            previousTestResult: Option.none(),
+                            result: result({label}),
+                            baselineResult: Option.none(),
                         },
                     ),
-                    {suite, hasPrevious: true},
+                    {suite, hasBaseline: true},
                 ),
             );
             expect(rows.map(row => row.label)).toEqual([
@@ -117,38 +117,40 @@ it.effect.each([
 
 const run: TestRun = {
     id: 1,
-    name: 'colors',
+    suite: 'colors',
     variant: 'A',
     store: 'snapshot',
     state: 'Complete',
 };
 
-it.effect('shows each row’s exact score and previous score', () =>
+it.effect('shows each row’s exact measure and baseline measure', () =>
     Effect.gen(function* () {
         const rows = yield* readTable(
-            Show.prepareSummary(
+            Show.prepareResults(
                 Stream.make(
                     {
-                        testResult: result({score: 0}),
-                        previousTestResult: Option.some(result({score: 1e-9})),
+                        result: result({measure: 0}),
+                        baselineResult: Option.some(result({measure: 1e-9})),
                     },
                     {
-                        testResult: result(),
-                        previousTestResult: Option.some(result({score: 2})),
+                        result: result(),
+                        baselineResult: Option.some(result({measure: 2})),
                     },
                     {
-                        testResult: result({score: 1e-9}),
-                        previousTestResult: Option.none(),
+                        result: result({measure: 1e-9}),
+                        baselineResult: Option.none(),
                     },
                 ),
-                {suite, hasPrevious: true},
+                {suite, hasBaseline: true},
             ),
         );
-        expect(rows.map(row => [row.score, row['score₋₁']])).toEqual([
-            ['0', '1e-9'],
-            ['', '2'],
-            ['1e-9', ''],
-        ]);
+        expect(rows.map(row => [row.measure, row['baseline measure']])).toEqual(
+            [
+                ['0', '1e-9'],
+                ['', '2'],
+                ['1e-9', ''],
+            ],
+        );
     }),
 );
 
@@ -161,8 +163,8 @@ it.effect.each<{
         name: 'a lower error',
         comparison: {
             _tag: 'Matched',
-            from: result({score: 3}),
-            to: result({score: 0}),
+            from: result({measure: 3}),
+            to: result({measure: 0}),
             changed: true,
         },
         cells: ['3', '0', colors.green('-3')],
@@ -171,45 +173,49 @@ it.effect.each<{
         name: 'a higher error',
         comparison: {
             _tag: 'Matched',
-            from: result({score: 1e-9}),
-            to: result({score: 1}),
+            from: result({measure: 1e-9}),
+            to: result({measure: 1}),
             changed: true,
         },
         cells: ['1e-9', '1', colors.red('1.00')],
     },
     {
         name: 'an added row',
-        comparison: {_tag: 'OnlyTo', to: result({score: 1})},
+        comparison: {_tag: 'OnlyTo', to: result({measure: 1})},
         cells: ['-', '1', ''],
     },
     {
         name: 'a removed row',
-        comparison: {_tag: 'OnlyFrom', from: result({score: 2})},
+        comparison: {_tag: 'OnlyFrom', from: result({measure: 2})},
         cells: ['2', '-', ''],
     },
     {
-        name: 'a side without a score',
+        name: 'a side without a measure',
         comparison: {
             _tag: 'Matched',
             from: result(),
-            to: result({score: 1}),
+            to: result({measure: 1}),
             changed: true,
         },
         cells: ['', '1', ''],
     },
-])('shows from score, to score, and Δ score for $name', ({comparison, cells}) =>
-    Effect.gen(function* () {
-        const [row] = yield* readTable(
-            Show.prepareComparison(Stream.make(comparison), {
-                from: Option.some(run),
-                to: run,
-                suite,
-            }),
-        );
-        expect([row['from score'], row['to score'], row['Δ score']]).toEqual(
-            cells,
-        );
-    }),
+])(
+    'shows from measure, to measure, and Δ measure for $name',
+    ({comparison, cells}) =>
+        Effect.gen(function* () {
+            const [row] = yield* readTable(
+                Show.prepareComparison(Stream.make(comparison), {
+                    from: Option.some(run),
+                    to: run,
+                    suite,
+                }),
+            );
+            expect([
+                row['from measure'],
+                row['to measure'],
+                row['Δ measure'],
+            ]).toEqual(cells);
+        }),
 );
 
 it.effect('shows an added row’s label in the new-result colors', () =>

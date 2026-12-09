@@ -28,10 +28,10 @@ CLI.run(
             },
             evaluations: {
                 obesityLevel: {
-                    schemas: {result: Schema.Finite, expected: Schema.Finite},
+                    schemas: {actual: Schema.Finite, expected: Schema.Finite},
                     evaluate: (output, expected) =>
                         Effect.succeed({
-                            result: output,
+                            actual: output,
                             expected,
                             label: classify(output, expected),
                         }),
@@ -42,7 +42,7 @@ CLI.run(
             testCases: await createTestCases(),
             program: predictObesity,
         },
-        dbPath: 'with-cli-simple.db',
+        snapshotPath: 'with-cli-simple.db',
         concurrency: 1,
     },
     process.argv,

@@ -7,10 +7,10 @@ import {effectNoDeps} from './index.js';
 
 /** Compares the whole number, as the suites did before evaluations. */
 const result = {
-    schemas: {result: Schema.Finite, expected: Schema.Finite},
+    schemas: {actual: Schema.Finite, expected: Schema.Finite},
     evaluate: (output: number, expected: number) =>
         Effect.succeed({
-            result: output,
+            actual: output,
             expected,
             label: output === expected ? 'TP' : 'FP',
         }),
@@ -18,7 +18,7 @@ const result = {
 };
 
 const config = {
-    dbPath: ':memory:',
+    snapshotPath: ':memory:',
     testSuite: {
         name: 'commits',
         schemas: {
@@ -36,22 +36,22 @@ const services = Layer.mergeAll(
 );
 
 it.effect(
-    'exact commits keep older runs, allow retired variants, and reject other suites',
+    'exact commits keep older runs, allow removed variants, and reject other suites',
     () =>
         Effect.gen(function* () {
             const repository = yield* PT.TestRepository.TestRepository;
             const firstAttempt = (yield* repository.withTestRun(
-                {name: 'commits', variant: 'retired'},
+                {suite: 'commits', variant: 'removed'},
                 () => Effect.void,
             )).run;
             const [first] = yield* repository.commitTestRuns([firstAttempt]);
             const secondAttempt = (yield* repository.withTestRun(
-                {name: 'commits', variant: 'retired'},
+                {suite: 'commits', variant: 'removed'},
                 () => Effect.void,
             )).run;
             const [second] = yield* repository.commitTestRuns([secondAttempt]);
             const otherAttempt = (yield* repository.withTestRun(
-                {name: 'other', variant: 'retired'},
+                {suite: 'other', variant: 'removed'},
                 () => Effect.void,
             )).run;
             const [other] = yield* repository.commitTestRuns([otherAttempt]);
@@ -80,17 +80,17 @@ it.effect(
                 error: wrongSuite._tag,
                 own: Option.map(
                     yield* repository.getBaselineTestRun({
-                        name: 'commits',
-                        variant: 'retired',
+                        suite: 'commits',
+                        variant: 'removed',
                     }),
                     run => run.id,
                 ),
                 other: yield* repository.getBaselineTestRun({
-                    name: 'other',
-                    variant: 'retired',
+                    suite: 'other',
+                    variant: 'removed',
                 }),
                 runs: (yield* repository.listTestRuns({
-                    name: 'commits',
+                    suite: 'commits',
                     limit: 100,
                 })).map(run => [run.id, run.isBaseline]),
             }).toEqual({
@@ -146,7 +146,7 @@ it.effect(
                 '--cached',
             ]);
             const snapshots = yield* repository.listTestRuns({
-                name: 'commits',
+                suite: 'commits',
                 limit: 100,
             });
             const rows = yield* Effect.forEach(snapshots, run =>
@@ -194,7 +194,7 @@ it.effect.each(['missing', 'failed'] as const)(
             yield* effectNoDeps(selected, ['node', 'suite', 'summarize']);
             yield* effectNoDeps(selected, ['node', 'suite', 'commit']);
             const before = yield* repository.listTestRuns({
-                name: 'commits',
+                suite: 'commits',
                 limit: 100,
             });
             yield* effectNoDeps(selected, [
@@ -213,7 +213,7 @@ it.effect.each(['missing', 'failed'] as const)(
                     : selected.testSuite.variants;
             if (state === 'failed') {
                 yield* repository
-                    .withTestRun({name: 'commits', variant: 'B'}, () =>
+                    .withTestRun({suite: 'commits', variant: 'B'}, () =>
                         Effect.fail('failed'),
                     )
                     .pipe(Effect.result);
@@ -225,7 +225,7 @@ it.effect.each(['missing', 'failed'] as const)(
             expect({
                 tag: error._tag,
                 snapshots: yield* repository.listTestRuns({
-                    name: 'commits',
+                    suite: 'commits',
                     limit: 100,
                 }),
             }).toEqual({
@@ -254,7 +254,10 @@ it.effect.each([
         ]).pipe(Effect.flip);
         expect({
             tag: error._tag,
-            runs: yield* repository.listTestRuns({name: 'commits', limit: 100}),
+            runs: yield* repository.listTestRuns({
+                suite: 'commits',
+                limit: 100,
+            }),
         }).toEqual({tag, runs: []});
     }).pipe(Effect.provide(services)),
 );

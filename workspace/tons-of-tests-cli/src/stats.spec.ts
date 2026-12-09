@@ -14,7 +14,7 @@ import {
 } from 'effect';
 
 import {effectNoDeps} from './index.js';
-import {summarizeRuns} from './stats.js';
+import {collectRunStats} from './stats.js';
 
 const schemas = {
     testCase: {input: Schema.Finite, expected: Schema.Finite},
@@ -22,10 +22,10 @@ const schemas = {
 /** Compares the whole number, as the suites did before evaluations. */
 const evaluations = {
     result: {
-        schemas: {result: Schema.Finite, expected: Schema.Finite},
+        schemas: {actual: Schema.Finite, expected: Schema.Finite},
         evaluate: (output: number, expected: number) =>
             Effect.succeed({
-                result: output,
+                actual: output,
                 expected,
                 label: output === expected ? 'TP' : 'FP',
             }),
@@ -33,8 +33,8 @@ const evaluations = {
     },
 };
 /** Cases of the first evaluation, or `None` without a run. */
-const cases = (row: PT.Show.RunSummary) =>
-    Option.map(row.summary, ({evaluations}) => evaluations[0].cases);
+const cases = (row: PT.Show.RunStats) =>
+    Option.map(row.stats, ({evaluations}) => evaluations[0].cases);
 const services = Layer.mergeAll(
     PT.TestRepository.TestRepository.TestLayer,
     NodeServices.layer,
@@ -48,7 +48,7 @@ it.effect(
             const fs = yield* FileSystem.FileSystem;
             let calls = 0;
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'unchanged',
                     schemas,
@@ -73,8 +73,8 @@ it.effect(
                         Effect.die('stats must not prepare a result table'),
                 }),
             );
-            const [all] = yield* summarizeRuns({config, cached: true});
-            const [filtered] = yield* summarizeRuns({
+            const [all] = yield* collectRunStats({config, cached: true});
+            const [filtered] = yield* collectRunStats({
                 config,
                 cached: true,
                 orTags: Option.some(['keep']),
@@ -92,7 +92,7 @@ it.effect(
 );
 
 it.effect(
-    'executes only configured variants in order and keeps retired snapshots available',
+    'executes only configured variants in order and keeps snapshots of removed variants available',
     () =>
         Effect.gen(function* () {
             const repository = yield* PT.TestRepository.TestRepository;
@@ -103,7 +103,7 @@ it.effect(
                     return input;
                 });
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'overview',
                     schemas,
@@ -129,11 +129,11 @@ it.effect(
                 ]);
             }
             const empty = yield* repository.withTestRun(
-                {name: 'overview', variant: 'empty'},
+                {suite: 'overview', variant: 'empty'},
                 () => Effect.void,
             );
             const [savedEmpty] = yield* repository.commitTestRuns([empty.run]);
-            const retired = {
+            const withoutC = {
                 ...config,
                 testSuite: {
                     ...config.testSuite,
@@ -146,12 +146,12 @@ it.effect(
                 },
             };
             const before = yield* repository.listTestRuns({
-                name: 'overview',
+                suite: 'overview',
                 limit: 100,
             });
-            const rows = yield* summarizeRuns({config: retired});
+            const rows = yield* collectRunStats({config: withoutC});
             const output: string[] = [];
-            yield* effectNoDeps(retired, [
+            yield* effectNoDeps(withoutC, [
                 'node',
                 'suite',
                 'stats',
@@ -171,46 +171,46 @@ it.effect(
             expect(
                 rows.map(row => ({
                     variant: row.variant,
-                    retired: row.retired,
+                    removed: row.removed,
                     source: row.source,
-                    store: Option.map(row.summary, ({run}) => run.store),
+                    store: Option.map(row.stats, ({run}) => run.store),
                     count: cases(row),
                 })),
             ).toEqual([
                 {
                     variant: 'B',
-                    retired: false,
+                    removed: false,
                     source: 'fresh',
                     store: Option.some('cache'),
                     count: Option.some(1),
                 },
                 {
                     variant: 'A',
-                    retired: false,
+                    removed: false,
                     source: 'fresh',
                     store: Option.some('cache'),
                     count: Option.some(1),
                 },
                 {
                     variant: 'missing',
-                    retired: false,
+                    removed: false,
                     source: 'fresh',
                     store: Option.some('cache'),
                     count: Option.some(1),
                 },
                 {
                     variant: 'empty',
-                    retired: false,
+                    removed: false,
                     source: 'fresh',
                     store: Option.some('cache'),
                     count: Option.some(1),
                 },
             ]);
-            expect(output.join('')).not.toContain('retired');
+            expect(output.join('')).not.toContain('removed');
             expect(output.join('')).toContain('missing');
             expect(output.join('')).not.toContain('run:');
-            const saved = yield* summarizeRuns({
-                config: retired,
+            const saved = yield* collectRunStats({
+                config: withoutC,
                 references: [
                     {_tag: 'Baseline', variant: 'C'},
                     {_tag: 'Run', id: savedEmpty.id},
@@ -219,20 +219,20 @@ it.effect(
             expect(
                 saved.map(row => ({
                     variant: row.variant,
-                    retired: row.retired,
+                    removed: row.removed,
                     source: row.source,
                     count: cases(row),
                 })),
             ).toEqual([
                 {
                     variant: 'C',
-                    retired: true,
+                    removed: true,
                     source: 'snapshot',
                     count: Option.some(1),
                 },
                 {
                     variant: 'empty',
-                    retired: false,
+                    removed: false,
                     source: 'snapshot',
                     count: Option.some(0),
                 },
@@ -240,7 +240,7 @@ it.effect(
             expect({
                 calls,
                 saved: yield* repository.listTestRuns({
-                    name: 'overview',
+                    suite: 'overview',
                     limit: 100,
                 }),
             }).toEqual({calls: 11, saved: before});
@@ -259,7 +259,7 @@ it.effect(
                     return input;
                 });
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'selected',
                     schemas,
@@ -273,7 +273,7 @@ it.effect(
             };
             const baseline = Effect.map(
                 repository.getBaselineTestRun({
-                    name: 'selected',
+                    suite: 'selected',
                     variant: 'default',
                 }),
                 Option.getOrThrow,
@@ -302,15 +302,15 @@ it.effect(
             yield* effectNoDeps(otherConfig, ['node', 'suite', 'commit']);
             const other = Option.getOrThrow(
                 yield* repository.getBaselineTestRun({
-                    name: 'other',
+                    suite: 'other',
                     variant: 'default',
                 }),
             );
             const snapshots = yield* Effect.all([
-                repository.listTestRuns({name: 'selected', limit: 100}),
-                repository.listTestRuns({name: 'other', limit: 100}),
+                repository.listTestRuns({suite: 'selected', limit: 100}),
+                repository.listTestRuns({suite: 'other', limit: 100}),
             ]);
-            const rows = yield* summarizeRuns({
+            const rows = yield* collectRunStats({
                 config,
                 references: [
                     {_tag: 'Run', id: first.id},
@@ -321,7 +321,7 @@ it.effect(
             });
             expect(
                 rows.map(row => [
-                    Option.map(row.summary, ({run}) => run.id),
+                    Option.map(row.stats, ({run}) => run.id),
                     cases(row),
                 ]),
             ).toEqual([
@@ -349,8 +349,8 @@ it.effect(
                 error: error._tag,
                 calls,
                 snapshots: yield* Effect.all([
-                    repository.listTestRuns({name: 'selected', limit: 100}),
-                    repository.listTestRuns({name: 'other', limit: 100}),
+                    repository.listTestRuns({suite: 'selected', limit: 100}),
+                    repository.listTestRuns({suite: 'other', limit: 100}),
                 ]),
             }).toEqual({error: 'InvalidCommandOptions', calls: 7, snapshots});
         }).pipe(Effect.provide(services)),
@@ -362,7 +362,7 @@ it.effect.each([
 ])('rejects incompatible saved stats options %j', args =>
     Effect.gen(function* () {
         const config = {
-            dbPath: ':memory:',
+            snapshotPath: ':memory:',
             testSuite: {
                 name: 'invalid-options',
                 schemas,
@@ -394,7 +394,7 @@ it.effect.each([
         Effect.gen(function* () {
             let calls = 0;
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'invalid',
                     schemas,
@@ -424,7 +424,7 @@ it.effect(
         Effect.gen(function* () {
             let calls = 0;
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'custom-overview',
                     schemas,
@@ -448,12 +448,12 @@ it.effect(
                     evaluations: {
                         answer: {
                             schemas: {
-                                result: Schema.Finite,
+                                actual: Schema.Finite,
                                 expected: Schema.Finite,
                             },
                             evaluate: (output: number, expected: number) =>
                                 Effect.succeed({
-                                    result: output,
+                                    actual: output,
                                     expected,
                                     label:
                                         output === 1
@@ -531,7 +531,7 @@ it.effect(
 const twoEvaluations = () => {
     const calls = {count: 0};
     const config = {
-        dbPath: ':memory:',
+        snapshotPath: ':memory:',
         testSuite: {
             name: 'two-evaluations',
             schemas,
@@ -636,7 +636,7 @@ it.effect('stats --cached fails on a removed evaluation in the cache', () =>
 it.effect('stats has no --labels option', () =>
     Effect.gen(function* () {
         const config = {
-            dbPath: ':memory:',
+            snapshotPath: ':memory:',
             testSuite: {
                 name: 'no-labels',
                 schemas,

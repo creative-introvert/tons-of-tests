@@ -30,7 +30,7 @@ const decodeJsonText = Schema.decodeUnknownEffect(
     Schema.fromJsonString(Schema.Json),
 );
 const decodeLabel = Schema.decodeUnknownEffect(LabelSchema);
-const decodeScore = Schema.decodeUnknownEffect(Schema.Finite);
+const decodeMeasure = Schema.decodeUnknownEffect(Schema.Finite);
 
 export const makeValueCodec = <T>(schema: Schema.Codec<T, unknown>) => {
     const json = Schema.toCodecJson(schema);
@@ -112,31 +112,31 @@ export const makeResultCodec = <I>(
         Object.entries(suite.evaluations).map(([name, {schemas}]) => [
             name,
             {
-                result: makeValueCodec(schemas.result),
+                actual: makeValueCodec(schemas.actual),
                 expected: makeValueCodec(schemas.expected),
             },
         ]),
     );
     /**
-     * Returns the stored form and `value` with `input`, `result`, and `expected`
+     * Returns the stored form and `value` with `input`, `actual`, and `expected`
      * decoded from it. Later changes to the original objects affect neither.
      */
     const roundTrip = Effect.fnUntraced(function* <
         A extends Pick<
             TestResult<I>,
             | 'input'
-            | 'result'
+            | 'actual'
             | 'expected'
             | 'evaluation'
-            | 'ordering'
+            | 'caseIndex'
             | 'label'
-        > & {readonly score?: number | undefined},
+        > & {readonly measure?: number | undefined},
     >(value: A) {
         const {
             input: inputValue,
-            result: resultValue,
+            actual: actualValue,
             expected: expectedValue,
-            score,
+            measure,
             ...metadata
         } = value;
         const codecs = evaluations.get(value.evaluation);
@@ -149,7 +149,7 @@ export const makeResultCodec = <I>(
         }
         const context = {
             suite: suiteName,
-            caseNumber: value.ordering + 1,
+            caseNumber: value.caseIndex + 1,
             evaluation: value.evaluation,
         };
         const label = yield* decodeLabel(value.label).pipe(
@@ -163,16 +163,16 @@ export const makeResultCodec = <I>(
                     }),
             ),
         );
-        const scored =
-            score === undefined
+        const measured =
+            measure === undefined
                 ? {}
                 : {
-                      score: yield* decodeScore(score).pipe(
+                      measure: yield* decodeMeasure(measure).pipe(
                           Effect.mapError(
                               cause =>
                                   new TestValueError({
                                       ...context,
-                                      field: 'evaluation.score',
+                                      field: 'evaluation.measure',
                                       operation: 'encode',
                                       cause,
                                   }),
@@ -183,9 +183,9 @@ export const makeResultCodec = <I>(
             ...context,
             field: 'testCase.input',
         });
-        const results = yield* codecs.result.roundTrip(resultValue, {
+        const actuals = yield* codecs.actual.roundTrip(actualValue, {
             ...context,
-            field: 'evaluation.result',
+            field: 'evaluation.actual',
         });
         const expecteds = yield* codecs.expected.roundTrip(expectedValue, {
             ...context,
@@ -195,15 +195,15 @@ export const makeResultCodec = <I>(
             encoded: {
                 ...metadata,
                 label,
-                ...scored,
+                ...measured,
                 input: inputs.json,
-                result: results.json,
+                actual: actuals.json,
                 expected: expecteds.json,
             },
             detached: {
                 ...value,
                 input: inputs.value,
-                result: results.value,
+                actual: actuals.value,
                 expected: expecteds.value,
             },
         };
@@ -218,15 +218,15 @@ export const makeResultCodec = <I>(
         const codecs = evaluations.get(value.evaluation);
         if (codecs === undefined) {
             return yield* new TestEvaluationNotFound({
-                testSuiteName: run.name,
+                suite: run.suite,
                 evaluation: value.evaluation,
                 store: run.store,
-                testRunId: run.id,
+                runId: run.id,
             });
         }
         const context = {
             suite: suiteName,
-            caseNumber: value.ordering + 1,
+            caseNumber: value.caseIndex + 1,
             evaluation: value.evaluation,
         };
         const decoded: TestResult<I> = {
@@ -235,9 +235,9 @@ export const makeResultCodec = <I>(
                 ...context,
                 field: 'testCase.input',
             }),
-            result: yield* codecs.result.decode(value.result, {
+            actual: yield* codecs.actual.decode(value.actual, {
                 ...context,
-                field: 'evaluation.result',
+                field: 'evaluation.actual',
             }),
             expected: yield* codecs.expected.decode(value.expected, {
                 ...context,

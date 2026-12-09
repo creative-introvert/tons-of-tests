@@ -5,12 +5,12 @@ import type {AppConfigShape} from './Config.js';
 import {
     InvalidCommandOptions,
     matchesFilters,
-    selectSummaries,
+    selectStats,
     type ResultFilters,
     type RunReference,
 } from './common.js';
 
-/** The parts of a suite that reading and summarizing runs need. */
+/** The parts of a suite that reading runs and computing their stats need. */
 export type ReadableSuite<I> = PT.TestRepository.TestResultSchemas<
     I,
     PT.Test.EvaluationsBound
@@ -41,9 +41,9 @@ export const selectVariants = Effect.fn('TestRun.variants')(function* <
     );
 });
 
-/** Resolves a reference to a complete run of the suite named `name`. */
+/** Resolves a reference to a complete run of `suite`. */
 export const resolveRun = Effect.fn('TestRun.resolve')(function* (
-    name: string,
+    suite: string,
     reference: RunReference,
 ) {
     const repository = yield* PT.TestRepository.TestRepository;
@@ -54,30 +54,30 @@ export const resolveRun = Effect.fn('TestRun.resolve')(function* (
                   id: reference.id,
               })
             : yield* repository.getBaselineTestRun({
-                  name,
+                  suite,
                   variant: reference.variant,
               });
     if (Option.isNone(selected)) {
         return yield* reference._tag === 'Run'
             ? new PT.Error.TestRunNotFound({
-                  testRunId: reference.id,
+                  runId: reference.id,
                   store: 'snapshot',
               })
             : new PT.Error.TestBaselineNotFound({
-                  testSuiteName: name,
+                  suite,
                   variant: reference.variant,
               });
     }
     // Runs of other suites have other evaluations.
-    if (selected.value.name !== name) {
+    if (selected.value.suite !== suite) {
         return yield* new InvalidCommandOptions({
-            message: `run:${selected.value.id} belongs to suite ${selected.value.name}, not ${name}.`,
+            message: `run:${selected.value.id} belongs to suite ${selected.value.suite}, not ${suite}.`,
         });
     }
     if (selected.value.state !== 'Complete') {
         return yield* new PT.Error.TestRunIncomplete({
-            testSuiteName: selected.value.name,
-            testRunId: selected.value.id,
+            suite: selected.value.suite,
+            runId: selected.value.id,
             variant: selected.value.variant,
             state: selected.value.state,
         });
@@ -87,8 +87,8 @@ export const resolveRun = Effect.fn('TestRun.resolve')(function* (
 
 /**
  * Finish and cache one variant before reporting. With `cached`, reuse only its
- * latest attempt if complete, including an empty attempt. A missing, running,
- * or failed attempt reruns; no baseline or older success is used as a fallback.
+ * latest cached run if complete, including an empty run. A missing, running,
+ * or failed cached run reruns; no baseline or older success is used as a fallback.
  * Report filters never change cached results.
  */
 export const executeRun = Effect.fn('TestRun.execute')(function* <
@@ -108,7 +108,7 @@ export const executeRun = Effect.fn('TestRun.execute')(function* <
 }) {
     const selected = yield* PT.Test.selectVariant(config.testSuite, variant);
     const repository = yield* PT.TestRepository.TestRepository;
-    const identity = {name: config.testSuite.name, variant: selected.name};
+    const identity = {suite: config.testSuite.name, variant: selected.name};
     const latest = cached
         ? yield* repository.getLatestTestRun(identity)
         : Option.none();
@@ -117,7 +117,7 @@ export const executeRun = Effect.fn('TestRun.execute')(function* <
         reused && Option.isSome(latest)
             ? latest.value
             : (yield* repository.withTestRun(identity, run =>
-                  PT.Test.all<I, O, T, V, S>(config.testSuite, {
+                  PT.Test.execute<I, O, T, V, S>(config.testSuite, {
                       variant: selected.name,
                       concurrency: config.concurrency,
                   }).pipe(
@@ -174,7 +174,7 @@ const prepareRunReport = Effect.fn('TestRun.savedReport')(function* <I>({
         : repository
               .getTestResultsStream(to, suite)
               .pipe(Stream.map(to => ({_tag: 'OnlyTo' as const, to})));
-    const after = yield* PT.Test.makeRunAggregation(suite);
+    const toStats = yield* PT.Test.makeRunStats(suite);
     const aggregateFilters = {...filters, labels: Option.none()};
     const rows = comparisons.pipe(
         Stream.tap(row =>
@@ -183,7 +183,7 @@ const prepareRunReport = Effect.fn('TestRun.savedReport')(function* <I>({
                     row._tag !== 'OnlyFrom' &&
                     matchesFilters(row.to, aggregateFilters)
                 )
-                    after.add(row.to);
+                    toStats.add(row.to);
             }),
         ),
         Stream.filter(row => {
@@ -195,7 +195,7 @@ const prepareRunReport = Effect.fn('TestRun.savedReport')(function* <I>({
             );
         }),
     );
-    // `after` is complete only because both renderers read every row before they return.
+    // `toStats` is complete only because both renderers read every row before they return.
     const report =
         mode === 'diff'
             ? yield* PT.Show.prepareComparison(rows, {
@@ -204,12 +204,12 @@ const prepareRunReport = Effect.fn('TestRun.savedReport')(function* <I>({
                   suite,
                   displayConfig,
               })
-            : yield* PT.Show.prepareSummary(
+            : yield* PT.Show.prepareResults(
                   rows.pipe(
                       Stream.filter(row => row._tag !== 'OnlyFrom'),
                       Stream.map(row => ({
-                          testResult: row.to,
-                          previousTestResult:
+                          result: row.to,
+                          baselineResult:
                               row._tag === 'Matched'
                                   ? Option.some(row.from)
                                   : Option.none(),
@@ -218,14 +218,14 @@ const prepareRunReport = Effect.fn('TestRun.savedReport')(function* <I>({
                   {
                       suite,
                       displayConfig,
-                      hasPrevious: Option.isSome(from),
+                      hasBaseline: Option.isSome(from),
                   },
               );
-    const before =
+    const fromStats =
         mode === 'diff' && Option.isSome(from)
             ? Option.some(
-                  selectSummaries(
-                      yield* PT.Test.summarizeRun({
+                  selectStats(
+                      yield* PT.Test.computeRunStats({
                           run: from.value,
                           suite,
                           predicate: result =>
@@ -234,12 +234,12 @@ const prepareRunReport = Effect.fn('TestRun.savedReport')(function* <I>({
                       filters.evaluations,
                   ),
               )
-            : Option.none<ReadonlyArray<PT.Test.EvaluationSummary>>();
+            : Option.none<ReadonlyArray<PT.Test.EvaluationStats>>();
     return {
         ...report,
         run: to,
-        after: selectSummaries(after.finish(), filters.evaluations),
-        before,
+        toStats: selectStats(toStats.finish(), filters.evaluations),
+        fromStats,
     };
 });
 
@@ -272,7 +272,7 @@ export const prepareSavedReport = Effect.fn('TestRun.comparison')(function* <
 
 /**
  * Cache the full run before reading report rows. If reporting fails, the complete
- * attempt remains available for `--cached` or `commit`.
+ * cached run remains available for `--cached` or `commit`.
  */
 export const prepareReport = Effect.fn('TestRun.report')(function* <
     I,
@@ -298,12 +298,12 @@ export const prepareReport = Effect.fn('TestRun.report')(function* <
         variant,
     });
     const repository = yield* PT.TestRepository.TestRepository;
-    const previous = yield* repository.getBaselineTestRun(selected.run);
+    const baseline = yield* repository.getBaselineTestRun(selected.run);
     const report = yield* prepareRunReport<I>({
         ...filters,
         suite: config.testSuite,
         displayConfig: config.displayConfig,
-        from: previous,
+        from: baseline,
         to: selected.run,
         mode,
     });

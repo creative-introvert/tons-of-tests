@@ -5,7 +5,7 @@ import {Effect, Option, Schema} from 'effect';
 import * as Aggregate from '../Aggregate.js';
 import * as Show from '../Show.js';
 import * as Test from '../Test.js';
-import type {EvaluationSummary} from '../Test.js';
+import type {EvaluationStats} from '../Test.js';
 import {NEGATIVE, NEUTRAL, POSITIVE, type Valence} from '../Valence.js';
 import {formatNumber} from './common.js';
 
@@ -19,13 +19,13 @@ it('shows one row per evaluation per run, with aggregate columns in declared ord
     const evaluations = (
         median: number,
         precision: Option.Option<number>,
-    ): EvaluationSummary[] => [
+    ): EvaluationStats[] => [
         {
             evaluation: 'ageError',
             cases: 3,
             aggregates: [
                 aggregate('median', Option.some(median)),
-                aggregate('scored', Option.some(3)),
+                aggregate('count', Option.some(3)),
             ],
         },
         {
@@ -33,21 +33,21 @@ it('shows one row per evaluation per run, with aggregate columns in declared ord
             cases: 3,
             aggregates: [
                 aggregate('precision', precision),
-                aggregate('scored', Option.some(0)),
+                aggregate('count', Option.some(0)),
             ],
         },
     ];
-    const output = Show.runSummaries({
-        summaries: [
+    const output = Show.runStats({
+        stats: [
             {
-                name: 'suite',
+                suite: 'suite',
                 variant: 'A',
                 source: 'snapshot',
-                retired: false,
-                summary: Option.some({
+                removed: false,
+                stats: Option.some({
                     run: {
                         id: 7,
-                        name: 'suite',
+                        suite: 'suite',
                         variant: 'A',
                         store: 'snapshot',
                         state: 'Complete',
@@ -56,14 +56,14 @@ it('shows one row per evaluation per run, with aggregate columns in declared ord
                 }),
             },
             {
-                name: 'suite',
+                suite: 'suite',
                 variant: 'B',
                 source: 'cache',
-                retired: false,
-                summary: Option.some({
+                removed: false,
+                stats: Option.some({
                     run: {
                         id: 3,
-                        name: 'suite',
+                        suite: 'suite',
                         variant: 'B',
                         store: 'cache',
                         state: 'Complete',
@@ -72,44 +72,44 @@ it('shows one row per evaluation per run, with aggregate columns in declared ord
                 }),
             },
             {
-                name: 'suite',
+                suite: 'suite',
                 variant: 'C',
                 source: 'snapshot',
-                retired: true,
-                summary: Option.none(),
+                removed: true,
+                stats: Option.none(),
             },
         ],
         displayConfig: {colorize: false},
     });
     expect(output).toBe(
         [
-            '┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐',
-            '│ RUN STATISTICS                                                                                               │',
-            '├───────┬─────────┬───────┬──────────┬──────────────────────┬────────────┬───────┬────────┬────────┬───────────┤',
-            '│ suite │ variant │ run   │ source   │ status               │ evaluation │ cases │ median │ scored │ precision │',
-            '├───────┼─────────┼───────┼──────────┼──────────────────────┼────────────┼───────┼────────┼────────┼───────────┤',
-            '│ suite │ A       │ run:7 │ snapshot │                      │ ageError   │ 3     │ 1.50   │ 3      │           │',
-            '│ suite │ A       │ run:7 │ snapshot │                      │ occupation │ 3     │        │ 0      │ 0.50      │',
-            '│ suite │ B       │ -     │ cache    │                      │ ageError   │ 3     │ 2      │ 3      │           │',
-            '│ suite │ B       │ -     │ cache    │                      │ occupation │ 3     │        │ 0      │ -         │',
-            '│ suite │ C       │ -     │ snapshot │ retired, no baseline │ -          │ -     │ -      │ -      │ -         │',
-            '└───────┴─────────┴───────┴──────────┴──────────────────────┴────────────┴───────┴────────┴────────┴───────────┘',
+            '┌─────────────────────────────────────────────────────────────────────────────────────────────────────────────┐',
+            '│ STATS                                                                                                       │',
+            '├───────┬─────────┬───────┬──────────┬──────────────────────┬────────────┬───────┬────────┬───────┬───────────┤',
+            '│ suite │ variant │ run   │ source   │ status               │ evaluation │ cases │ median │ count │ precision │',
+            '├───────┼─────────┼───────┼──────────┼──────────────────────┼────────────┼───────┼────────┼───────┼───────────┤',
+            '│ suite │ A       │ run:7 │ snapshot │                      │ ageError   │ 3     │ 1.50   │ 3     │           │',
+            '│ suite │ A       │ run:7 │ snapshot │                      │ occupation │ 3     │        │ 0     │ 0.50      │',
+            '│ suite │ B       │ -     │ cache    │                      │ ageError   │ 3     │ 2      │ 3     │           │',
+            '│ suite │ B       │ -     │ cache    │                      │ occupation │ 3     │        │ 0     │ -         │',
+            '│ suite │ C       │ -     │ snapshot │ removed, no baseline │ -          │ -     │ -      │ -     │ -         │',
+            '└───────┴─────────┴───────┴──────────┴──────────────────────┴────────────┴───────┴────────┴───────┴───────────┘',
             '',
         ].join('\n'),
     );
 });
 
 it.each([
-    {valence: POSITIVE, before: 1, after: 2, delta: colors.green('1')},
-    {valence: POSITIVE, before: 2, after: 1, delta: colors.red('-1')},
-    {valence: NEGATIVE, before: 1, after: 2, delta: colors.red('1')},
-    {valence: NEGATIVE, before: 2, after: 1, delta: colors.green('-1')},
-    {valence: NEUTRAL, before: 1, after: 2, delta: '1'},
-    {valence: POSITIVE, before: 1, after: 1, delta: '0'},
+    {valence: POSITIVE, from: 1, to: 2, delta: colors.green('1')},
+    {valence: POSITIVE, from: 2, to: 1, delta: colors.red('-1')},
+    {valence: NEGATIVE, from: 1, to: 2, delta: colors.red('1')},
+    {valence: NEGATIVE, from: 2, to: 1, delta: colors.green('-1')},
+    {valence: NEUTRAL, from: 1, to: 2, delta: '1'},
+    {valence: POSITIVE, from: 1, to: 1, delta: '0'},
 ] as const)(
-    'colors Δ from $before to $after with valence $valence',
-    ({valence, before, after, delta}) => {
-        const summary = (value: number): EvaluationSummary[] => [
+    'colors Δ from $from to $to with valence $valence',
+    ({valence, from, to, delta}) => {
+        const stats = (value: number): EvaluationStats[] => [
             {
                 evaluation: 'judge',
                 cases: 1,
@@ -117,20 +117,20 @@ it.each([
             },
         ];
         const output = Show.diffStats({
-            before: Option.some(summary(before)),
-            after: summary(after),
+            from: Option.some(stats(from)),
+            to: stats(to),
         });
         expect(lastRow(output)).toEqual([
             'judge',
             'mean',
-            String(before),
-            String(after),
+            String(from),
+            String(to),
             delta,
         ]);
     },
 );
 
-const valueSummary = (value: Option.Option<number>): EvaluationSummary[] => [
+const valueStats = (value: Option.Option<number>): EvaluationStats[] => [
     {
         evaluation: 'judge',
         cases: 1,
@@ -140,36 +140,30 @@ const valueSummary = (value: Option.Option<number>): EvaluationSummary[] => [
 
 it.each([
     {
-        case: 'no before value',
-        before: Option.some(valueSummary(Option.none())),
-        after: Option.some(1),
+        case: 'no from value',
+        from: Option.some(valueStats(Option.none())),
+        to: Option.some(1),
         cells: ['-', '1', '-'],
     },
     {
-        case: 'no after value',
-        before: Option.some(valueSummary(Option.some(1))),
-        after: Option.none(),
+        case: 'no to value',
+        from: Option.some(valueStats(Option.some(1))),
+        to: Option.none(),
         cells: ['1', '-', '-'],
     },
     {
         case: 'no baseline',
-        before: Option.none(),
-        after: Option.some(1),
+        from: Option.none(),
+        to: Option.some(1),
         cells: ['-', '1', '-'],
     },
-])(
-    'shows - for Δ when a side has no value: $case',
-    ({before, after, cells}) => {
-        const output = Show.diffStats({before, after: valueSummary(after)});
-        expect(lastRow(output)).toEqual(['judge', 'mean', ...cells]);
-    },
-);
+])('shows - for Δ when a side has no value: $case', ({from, to, cells}) => {
+    const output = Show.diffStats({from, to: valueStats(to)});
+    expect(lastRow(output)).toEqual(['judge', 'mean', ...cells]);
+});
 
 it("matches each evaluation's own baseline when evaluations share an aggregate name", () => {
-    const summaries = (
-        quality: number,
-        latency: number,
-    ): EvaluationSummary[] => [
+    const stats = (quality: number, latency: number): EvaluationStats[] => [
         {
             evaluation: 'quality',
             cases: 1,
@@ -182,8 +176,8 @@ it("matches each evaluation's own baseline when evaluations share an aggregate n
         },
     ];
     const output = Show.diffStats({
-        before: Option.some(summaries(1, 10)),
-        after: summaries(2, 30),
+        from: Option.some(stats(1, 10)),
+        to: stats(2, 30),
     });
     expect(rows(output).slice(-2)).toEqual([
         ['quality', 'mean', '1', '2', '1'],
@@ -191,60 +185,58 @@ it("matches each evaluation's own baseline when evaluations share an aggregate n
     ]);
 });
 
-it.effect(
-    'shows before, after, and Δ with the format given to Aggregate.make',
-    () =>
-        Effect.gen(function* () {
-            const latency = Aggregate.make({
-                name: 'latency',
-                format: value => `${value} ms`,
-                initial: () => 0,
-                step: (total, {score = 0}) => total + score,
-                finish: total => Option.some(total),
-            });
-            const suite = {
-                name: 'suite',
-                evaluations: {
-                    judge: {
-                        schemas: {result: Schema.Null, expected: Schema.Null},
-                        evaluate: () =>
-                            Effect.succeed({
-                                result: null,
-                                expected: null,
-                                label: 'TP',
-                            }),
-                        aggregates: [latency] as const,
-                    },
+it.effect('shows from, to, and Δ with the format given to Aggregate.make', () =>
+    Effect.gen(function* () {
+        const latency = Aggregate.make({
+            name: 'latency',
+            format: value => `${value} ms`,
+            initial: () => 0,
+            step: (total, {measure = 0}) => total + measure,
+            finish: total => Option.some(total),
+        });
+        const suite = {
+            name: 'suite',
+            evaluations: {
+                judge: {
+                    schemas: {actual: Schema.Null, expected: Schema.Null},
+                    evaluate: () =>
+                        Effect.succeed({
+                            actual: null,
+                            expected: null,
+                            label: 'TP',
+                        }),
+                    aggregates: [latency] as const,
                 },
-            };
-            const summarize = Effect.fnUntraced(function* (score: number) {
-                const aggregation = yield* Test.makeRunAggregation(suite);
-                aggregation.add({
-                    id: 'id',
-                    hashTestCase: 'hash',
-                    evaluation: 'judge',
-                    ordering: 0,
-                    label: 'TP',
-                    score,
-                    input: null,
-                    result: null,
-                    expected: null,
-                    tags: [],
-                });
-                return aggregation.finish();
+            },
+        };
+        const computeStats = Effect.fnUntraced(function* (measure: number) {
+            const stats = yield* Test.makeRunStats(suite);
+            stats.add({
+                id: 'id',
+                caseHash: 'hash',
+                evaluation: 'judge',
+                caseIndex: 0,
+                label: 'TP',
+                measure,
+                input: null,
+                actual: null,
+                expected: null,
+                tags: [],
             });
-            const output = Show.diffStats({
-                before: Option.some(yield* summarize(10)),
-                after: yield* summarize(12),
-            });
-            expect(rows(output).at(-1)).toEqual([
-                'judge',
-                'latency',
-                '10 ms',
-                '12 ms',
-                '2 ms',
-            ]);
-        }),
+            return stats.finish();
+        });
+        const output = Show.diffStats({
+            from: Option.some(yield* computeStats(10)),
+            to: yield* computeStats(12),
+        });
+        expect(rows(output).at(-1)).toEqual([
+            'judge',
+            'latency',
+            '10 ms',
+            '12 ms',
+            '2 ms',
+        ]);
+    }),
 );
 
 /** Cells of each table row, keeping their colors. */

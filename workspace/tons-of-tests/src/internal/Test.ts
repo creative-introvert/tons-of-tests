@@ -7,7 +7,7 @@ import type {
     EvaluationsBound,
     EvaluationsError,
     EvaluationsServices,
-    EvaluationSummary,
+    EvaluationStats,
     InferTestSuite,
     Program,
     SelectedProgram,
@@ -48,10 +48,10 @@ export const makeSha256 = (input: Schema.Json): string =>
 
 /** Identifies one evaluation's result within its original test case. */
 export const resultKey = ({
-    hashTestCase,
+    caseHash,
     evaluation,
-}: Pick<TestResult, 'hashTestCase' | 'evaluation'>): string =>
-    JSON.stringify([hashTestCase, evaluation]);
+}: Pick<TestResult, 'caseHash' | 'evaluation'>): string =>
+    JSON.stringify([caseHash, evaluation]);
 
 const findEvaluationsProblem = (evaluations: unknown): string | undefined => {
     if (
@@ -111,14 +111,14 @@ const checkEvaluations = (suite: {
     });
 
 const test = Effect.fnUntraced(function* <I, O, T, E, R>({
-    testCase: {input, expected, tags = [], ordering},
-    hashTestCase,
+    testCase: {input, expected, tags = [], caseIndex},
+    caseHash,
     program,
     evaluations,
     roundTripResult,
 }: {
-    testCase: TestCase<I, T> & {ordering: number};
-    hashTestCase: string;
+    testCase: TestCase<I, T> & {caseIndex: number};
+    caseHash: string;
     program: Program<I, O, E, R>;
     evaluations: Evaluations<O, T, E, R>;
     roundTripResult: ReturnType<typeof makeResultCodec<I>>['roundTrip'];
@@ -129,27 +129,31 @@ const test = Effect.fnUntraced(function* <I, O, T, E, R>({
         const evaluated = yield* evaluate(output, expected);
         // Emit the detached copies, so later evaluations cannot change a result after hashing.
         const {encoded, detached} = yield* roundTripResult({
-            hashTestCase,
+            caseHash,
             evaluation,
-            ordering,
+            caseIndex,
             label: evaluated.label,
-            ...(evaluated.score === undefined ? {} : {score: evaluated.score}),
+            ...(evaluated.measure === undefined
+                ? {}
+                : {measure: evaluated.measure}),
             input,
-            result: evaluated.result,
+            actual: evaluated.actual,
             expected: evaluated.expected,
             tags,
         });
-        // Ordering and tags do not change result identity.
+        // The case index and tags do not change result identity.
         results.push({
             ...detached,
             id: makeSha256({
-                hashTestCase,
+                caseHash,
                 evaluation,
                 label: encoded.label,
                 input: encoded.input,
-                result: encoded.result,
+                actual: encoded.actual,
                 expected: encoded.expected,
-                ...(encoded.score === undefined ? {} : {score: encoded.score}),
+                ...(encoded.measure === undefined
+                    ? {}
+                    : {measure: encoded.measure}),
             }),
         });
     }
@@ -200,7 +204,7 @@ export function selectVariant(
                     ? Effect.succeed({name: 'default', program: suite.program})
                     : Effect.fail(
                           new TestVariantNotFound({
-                              testSuiteName: suite.name,
+                              suite: suite.name,
                               variant,
                               variants: ['default'],
                           }),
@@ -246,7 +250,7 @@ export function selectVariant(
             if (variant === undefined) {
                 return Effect.fail(
                     new TestVariantRequired({
-                        testSuiteName: suite.name,
+                        suite: suite.name,
                         variants,
                     }),
                 );
@@ -258,7 +262,7 @@ export function selectVariant(
                   })
                 : Effect.fail(
                       new TestVariantNotFound({
-                          testSuiteName: suite.name,
+                          suite: suite.name,
                           variant,
                           variants,
                       }),
@@ -267,7 +271,7 @@ export function selectVariant(
     );
 }
 
-export function all<I, O, T, V extends EvaluationsBound, S = never>(
+export function execute<I, O, T, V extends EvaluationsBound, S = never>(
     suite: TestSuite<I, O, T, unknown, unknown, CheckEvaluations<O, T, V>> &
         InferTestSuite<S>,
     options?: {variant?: string | undefined; concurrency?: number | undefined},
@@ -281,7 +285,7 @@ export function all<I, O, T, V extends EvaluationsBound, S = never>(
     | TestVariantNotFound,
     TestSuiteServices<S> | EvaluationsServices<V>
 >;
-export function all<I, O, T>(
+export function execute<I, O, T>(
     suite: TestSuite<
         I,
         O,
@@ -295,10 +299,10 @@ export function all<I, O, T>(
         concurrency?: number | undefined;
     } = {},
 ) {
-    return executeAll(suite, options);
+    return executeSuite(suite, options);
 }
 
-const executeAll = <I, O, T, E, R>(
+const executeSuite = <I, O, T, E, R>(
     suite: TestSuite<I, O, T, E, R, Evaluations<O, T, E, R>>,
     {
         variant,
@@ -334,10 +338,10 @@ const executeAll = <I, O, T, E, R>(
                 testCases$,
                 Stream.zipWithIndex,
                 Stream.mapEffect(
-                    Effect.fnUntraced(function* ([testCase, ordering]) {
+                    Effect.fnUntraced(function* ([testCase, caseIndex]) {
                         const context = {
                             suite: suite.name,
-                            caseNumber: ordering + 1,
+                            caseNumber: caseIndex + 1,
                         };
                         const input = yield* inputCodec.encode(testCase.input, {
                             ...context,
@@ -351,30 +355,30 @@ const executeAll = <I, O, T, E, R>(
                             },
                         );
                         return {
-                            testCase: {...testCase, ordering},
-                            hashTestCase: makeSha256({input, expected}),
+                            testCase: {...testCase, caseIndex},
+                            caseHash: makeSha256({input, expected}),
                         };
                     }),
                 ),
-                Stream.filterEffect(({testCase, hashTestCase}) => {
-                    if (seen.has(hashTestCase)) {
+                Stream.filterEffect(({testCase, caseHash}) => {
+                    if (seen.has(caseHash)) {
                         return Effect.logWarning(
                             'Skipping duplicate test case.',
                             {
                                 suite: suite.name,
-                                hashTestCase,
-                                caseNumber: testCase.ordering + 1,
+                                caseHash,
+                                caseNumber: testCase.caseIndex + 1,
                             },
                         ).pipe(Effect.as(false));
                     }
-                    seen.add(hashTestCase);
+                    seen.add(caseHash);
                     return Effect.succeed(true);
                 }),
                 Stream.mapEffect(
-                    ({testCase, hashTestCase}) =>
+                    ({testCase, caseHash}) =>
                         test({
                             testCase,
-                            hashTestCase,
+                            caseHash,
                             program,
                             evaluations,
                             roundTripResult,
@@ -385,7 +389,7 @@ const executeAll = <I, O, T, E, R>(
                     },
                 ),
                 Stream.tap(testResults => {
-                    const i = testResults[0].ordering + 1;
+                    const i = testResults[0].caseIndex + 1;
                     const stride =
                         total === undefined
                             ? 10
@@ -408,15 +412,12 @@ const executeAll = <I, O, T, E, R>(
     );
 };
 
-export const makeRunAggregation = <
-    V extends EvaluationsBound,
-    I = unknown,
->(suite: {
+export const makeRunStats = <V extends EvaluationsBound, I = unknown>(suite: {
     readonly name: string;
     readonly evaluations: V;
 }): Effect.Effect<{
     readonly add: (result: TestResultOf<I, V>) => void;
-    readonly finish: () => ReadonlyArray<EvaluationSummary>;
+    readonly finish: () => ReadonlyArray<EvaluationStats>;
 }> =>
     Effect.map(checkEvaluations(suite), () => {
         const groups = Object.entries(suite.evaluations).map(
@@ -465,16 +466,16 @@ const requireComplete = Effect.fnUntraced(function* (
     if (Option.isNone(saved)) {
         return yield* run.store === 'cache'
             ? new TestRunReplaced({
-                  testSuiteName: run.name,
+                  suite: run.suite,
                   variant: run.variant,
-                  testRunId: run.id,
+                  runId: run.id,
               })
-            : new TestRunNotFound({testRunId: run.id, store: run.store});
+            : new TestRunNotFound({runId: run.id, store: run.store});
     }
     if (saved.value.state !== 'Complete') {
         return yield* new TestRunIncomplete({
-            testSuiteName: saved.value.name,
-            testRunId: saved.value.id,
+            suite: saved.value.suite,
+            runId: saved.value.id,
             variant: saved.value.variant,
             state: saved.value.state,
         });
@@ -506,7 +507,7 @@ export const compareRuns = <I, V extends TestResultSchemas['evaluations']>({
                 Object.entries(suite.evaluations).map(([name, {schemas}]) => [
                     name,
                     {
-                        result: Schema.toEquivalence(schemas.result),
+                        actual: Schema.toEquivalence(schemas.actual),
                         expected: Schema.toEquivalence(schemas.expected),
                     },
                 ]),
@@ -516,8 +517,8 @@ export const compareRuns = <I, V extends TestResultSchemas['evaluations']>({
                 return (
                     equals === undefined ||
                     a.label !== b.label ||
-                    a.score !== b.score ||
-                    !equals.result(a.result, b.result) ||
+                    a.measure !== b.measure ||
+                    !equals.actual(a.actual, b.actual) ||
                     !equals.expected(a.expected, b.expected)
                 );
             };
@@ -587,7 +588,7 @@ export const compareRuns = <I, V extends TestResultSchemas['evaluations']>({
         }),
     );
 
-export const summarizeRun = Effect.fnUntraced(function* <
+export const computeRunStats = Effect.fnUntraced(function* <
     I,
     V extends EvaluationsBound,
 >({
@@ -601,14 +602,14 @@ export const summarizeRun = Effect.fnUntraced(function* <
 }) {
     const repository = yield* TestRepository;
     const saved = yield* requireComplete(repository, run);
-    const aggregation = yield* makeRunAggregation<V, I>(suite);
+    const stats = yield* makeRunStats<V, I>(suite);
     yield* repository.getTestResultsStream(saved, suite).pipe(
         Stream.runForEach(result =>
             Effect.sync(() => {
                 if (predicate === undefined || predicate(result))
-                    aggregation.add(result);
+                    stats.add(result);
             }),
         ),
     );
-    return aggregation.finish();
+    return stats.finish();
 });

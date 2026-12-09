@@ -3,7 +3,7 @@ import {Schema} from 'effect';
 import type {ConfusionLabel} from '../Classify.js';
 import {NEGATIVE, NEUTRAL, POSITIVE, type Valence} from '../Valence.js';
 
-export const values = {
+export const confusionLabels = {
     TN: 'TN',
     TP: 'TP',
     FP: 'FP',
@@ -25,33 +25,35 @@ export const defaultIsNil = <I>(x: I): boolean => x === null || x === undefined;
 export const makeClassify =
     <O, T>({
         isEqual,
-        isOutputNil = defaultIsNil,
+        isActualNil = defaultIsNil,
         isExpectedNil = defaultIsNil,
     }: {
         /**
          * Ideally, `isEqual` should remain the same over the lifetime of a test suite.
-         * As previous test results are not re-evaluated (at this time) using an updated
-         * `isEqual`, they might be confusing.
+         * Older results are not evaluated again (at this time) with an updated
+         * `isEqual`, so they might be confusing.
          */
-        isEqual: (output: O, expected: T) => boolean;
-        isOutputNil?: (output: O) => boolean;
+        isEqual: (actual: O, expected: T) => boolean;
+        isActualNil?: (actual: O) => boolean;
         isExpectedNil?: (expected: T) => boolean;
-    }): ((output: O, expected: T) => ConfusionLabel) =>
-    (output, expected) => {
-        const oNil = isOutputNil(output);
+    }): ((actual: O, expected: T) => ConfusionLabel) =>
+    (actual, expected) => {
+        const aNil = isActualNil(actual);
         const eNil = isExpectedNil(expected);
 
-        if (oNil && eNil) {
-            return values.TN;
+        if (aNil && eNil) {
+            return confusionLabels.TN;
         }
 
-        if (!oNil && !eNil) {
-            return isEqual(output, expected) ? values.TP : values.FP;
+        if (!aNil && !eNil) {
+            return isEqual(actual, expected)
+                ? confusionLabels.TP
+                : confusionLabels.FP;
         }
 
-        if (!oNil && eNil) {
-            return values.FP;
+        if (!aNil && eNil) {
+            return confusionLabels.FP;
         }
 
-        return values.FN;
+        return confusionLabels.FN;
     };

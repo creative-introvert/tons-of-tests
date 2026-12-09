@@ -22,10 +22,10 @@ const numberSchemas = {
 /** Compares the whole number, as the suites did before evaluations. */
 const evaluations = {
     result: {
-        schemas: {result: Schema.Finite, expected: Schema.Finite},
+        schemas: {actual: Schema.Finite, expected: Schema.Finite},
         evaluate: (output: number, expected: number) =>
             Effect.succeed({
-                result: output,
+                actual: output,
                 expected,
                 label: output === expected ? 'TP' : 'FP',
             }),
@@ -48,7 +48,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
             const calls = yield* Ref.make(0);
             const failure = {_tag: 'InferenceError'} as const;
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'incomplete',
                     schemas: numberSchemas,
@@ -73,7 +73,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
             expect(first).toEqual(Result.fail(failure));
             const failed = Option.getOrThrow(
                 yield* repository.getLatestTestRun({
-                    name: 'incomplete',
+                    suite: 'incomplete',
                     variant: 'default',
                 }),
             );
@@ -99,7 +99,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
             yield* effectNoDeps(config, ['node', 'suite', command, '--cached']);
             const complete = Option.getOrThrow(
                 yield* repository.getLatestTestRun({
-                    name: 'incomplete',
+                    suite: 'incomplete',
                     variant: 'default',
                 }),
             );
@@ -125,7 +125,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
             const started = yield* Deferred.make<PT.TestRepository.TestRun>();
             const pending = yield* Effect.forkChild(
                 repository.withTestRun(
-                    {name: 'running', variant: 'default'},
+                    {suite: 'running', variant: 'default'},
                     run =>
                         Deferred.succeed(started, run).pipe(
                             Effect.andThen(Effect.never),
@@ -134,7 +134,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
             );
             const running = yield* Deferred.await(started);
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'running',
                     schemas: numberSchemas,
@@ -146,7 +146,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
             yield* effectNoDeps(config, ['node', 'suite', command, '--cached']);
             const latest = Option.getOrThrow(
                 yield* repository.getLatestTestRun({
-                    name: 'running',
+                    suite: 'running',
                     variant: 'default',
                 }),
             );
@@ -171,7 +171,7 @@ it.effect('interruption leaves saved batches in a failed attempt', () =>
         const repository = yield* PT.TestRepository.TestRepository;
         const started = yield* Deferred.make<void>();
         const config = {
-            dbPath: ':memory:',
+            snapshotPath: ':memory:',
             testSuite: {
                 name: 'interrupted',
                 schemas: numberSchemas,
@@ -195,7 +195,7 @@ it.effect('interruption leaves saved batches in a failed attempt', () =>
         yield* Fiber.interrupt(fiber);
         const run = Option.getOrThrow(
             yield* repository.getLatestTestRun({
-                name: 'interrupted',
+                suite: 'interrupted',
                 variant: 'default',
             }),
         );
@@ -218,7 +218,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
             const repository = yield* PT.TestRepository.TestRepository;
             const reads = yield* Ref.make(0);
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'empty',
                     schemas: numberSchemas,
@@ -233,7 +233,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
             yield* effectNoDeps(config, ['node', 'suite', 'commit']);
             yield* effectNoDeps(config, ['node', 'suite', command, '--cached']);
             const attempts = yield* repository.listTestRuns({
-                name: 'empty',
+                suite: 'empty',
                 limit: 100,
             });
             expect({
@@ -250,7 +250,7 @@ it.effect(
             const repository = yield* PT.TestRepository.TestRepository;
             const calls: string[] = [];
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'variants',
                     schemas: numberSchemas,
@@ -299,7 +299,7 @@ it.effect(
                 ]);
             }
             const before = yield* repository.listTestRuns({
-                name: 'variants',
+                suite: 'variants',
                 limit: 100,
             });
             yield* effectNoDeps(config, [
@@ -310,7 +310,7 @@ it.effect(
                 'A',
             ]);
             const after = yield* repository.listTestRuns({
-                name: 'variants',
+                suite: 'variants',
                 limit: 100,
             });
             expect({
@@ -319,7 +319,7 @@ it.effect(
                 after: after.map(run => [run.variant, run.isBaseline]),
                 cache: Option.map(
                     yield* repository.getLatestTestRun({
-                        name: 'variants',
+                        suite: 'variants',
                         variant: 'A',
                     }),
                     run => run.store,
@@ -352,7 +352,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
                     return input;
                 });
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'ordered',
                     schemas: numberSchemas,
@@ -377,7 +377,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
                 reads: 2,
             });
             yield* repository
-                .withTestRun({name: 'ordered', variant: 'A'}, () =>
+                .withTestRun({suite: 'ordered', variant: 'A'}, () =>
                     Effect.fail('incomplete'),
                 )
                 .pipe(Effect.result);
@@ -403,7 +403,7 @@ it.effect.each(['summarize', 'diff', 'stats'] as const)(
                 reads: 5,
             });
             expect(
-                yield* repository.listTestRuns({name: 'ordered', limit: 100}),
+                yield* repository.listTestRuns({suite: 'ordered', limit: 100}),
             ).toEqual([]);
         }).pipe(Effect.provide(services)),
 );
@@ -423,7 +423,7 @@ it.effect.each([
             const repository = yield* PT.TestRepository.TestRepository;
             const reads = yield* Ref.make(0);
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'selection',
                     schemas: numberSchemas,
@@ -444,7 +444,7 @@ it.effect.each([
                 tag: error._tag,
                 reads: yield* Ref.get(reads),
                 attempts: yield* repository.listTestRuns({
-                    name: 'selection',
+                    suite: 'selection',
                     limit: 100,
                 }),
             }).toEqual({tag, reads: 0, attempts: []});
@@ -459,14 +459,14 @@ it.effect(
             // The cache and the snapshots number runs separately. Commit first,
             // so no snapshot gets the ID of the Running or Failed attempt.
             const empty = yield* repository.withTestRun(
-                {name: 'saved-only', variant: 'C'},
+                {suite: 'saved-only', variant: 'C'},
                 () => Effect.void,
             );
             const [saved] = yield* repository.commitTestRuns([empty.run]);
             const started = yield* Deferred.make<PT.TestRepository.TestRun>();
             const pending = yield* Effect.forkChild(
                 repository.withTestRun(
-                    {name: 'saved-only', variant: 'A'},
+                    {suite: 'saved-only', variant: 'A'},
                     run =>
                         Deferred.succeed(started, run).pipe(
                             Effect.andThen(Effect.never),
@@ -476,19 +476,19 @@ it.effect(
             const running = yield* Deferred.await(started);
             // Another variant, so this attempt does not replace the Running one.
             yield* repository
-                .withTestRun({name: 'saved-only', variant: 'B'}, () =>
+                .withTestRun({suite: 'saved-only', variant: 'B'}, () =>
                     Effect.fail('failed'),
                 )
                 .pipe(Effect.result);
             const failed = Option.getOrThrow(
                 yield* repository.getLatestTestRun({
-                    name: 'saved-only',
+                    suite: 'saved-only',
                     variant: 'B',
                 }),
             );
             let calls = 0;
             const config = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'saved-only',
                     schemas: numberSchemas,
@@ -506,7 +506,7 @@ it.effect(
                 },
             };
             const before = yield* repository.listTestRuns({
-                name: 'saved-only',
+                suite: 'saved-only',
                 limit: 100,
             });
             for (const run of [running, failed]) {
@@ -535,7 +535,7 @@ it.effect(
                     ]).pipe(Effect.flip);
                     expect(
                         error._tag === 'TestRunNotFound'
-                            ? error.testRunId
+                            ? error.runId
                             : error._tag,
                     ).toBe(run.id);
                 }
@@ -543,7 +543,7 @@ it.effect(
             expect({
                 calls,
                 saved: yield* repository.listTestRuns({
-                    name: 'saved-only',
+                    suite: 'saved-only',
                     limit: 100,
                 }),
             }).toEqual({calls: 0, saved: before});
@@ -558,7 +558,7 @@ it.effect(
             const repository = yield* PT.TestRepository.TestRepository;
             let calls = 0;
             const source = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'original-suite',
                     schemas: numberSchemas,
@@ -575,12 +575,12 @@ it.effect(
             yield* effectNoDeps(source, ['node', 'suite', 'commit']);
             const run = Option.getOrThrow(
                 yield* repository.getBaselineTestRun({
-                    name: 'original-suite',
+                    suite: 'original-suite',
                     variant: 'default',
                 }),
             );
             const reader = {
-                dbPath: ':memory:',
+                snapshotPath: ':memory:',
                 testSuite: {
                     name: 'reader-suite',
                     schemas: {
@@ -592,12 +592,12 @@ it.effect(
                     evaluations: {
                         text: {
                             schemas: {
-                                result: Schema.String,
+                                actual: Schema.String,
                                 expected: Schema.String,
                             },
                             evaluate: (output: string, expected: string) =>
                                 Effect.succeed({
-                                    result: output,
+                                    actual: output,
                                     expected,
                                     label: 'TP',
                                 }),
@@ -613,7 +613,7 @@ it.effect(
                 },
             };
             const before = yield* repository.listTestRuns({
-                name: 'original-suite',
+                suite: 'original-suite',
                 limit: 100,
             });
             for (const args of [
@@ -630,11 +630,11 @@ it.effect(
             expect({
                 calls,
                 saved: yield* repository.listTestRuns({
-                    name: 'original-suite',
+                    suite: 'original-suite',
                     limit: 100,
                 }),
                 reader: yield* repository.listTestRuns({
-                    name: 'reader-suite',
+                    suite: 'reader-suite',
                     limit: 100,
                 }),
             }).toEqual({calls: 1, saved: before, reader: []});
