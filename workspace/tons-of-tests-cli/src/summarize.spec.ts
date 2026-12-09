@@ -392,7 +392,7 @@ it.effect(
 );
 
 it.effect(
-    'after removing a committed evaluation, summarize --cached explains it, summarize reruns, and diff fails on the baseline',
+    'after removing a committed evaluation, summarize --cached fails on the cache, summarize reruns, and diff fails on the baseline',
     () =>
         Effect.gen(function* () {
             const repository = yield* PT.TestRepository.TestRepository;
@@ -429,10 +429,10 @@ it.effect(
             yield* run(after, ['summarize']);
             const diff = yield* run(after, ['diff']).pipe(Effect.flip);
             expect({
-                cached: [
-                    cached._tag,
-                    'message' in cached ? cached.message : undefined,
-                ],
+                cached:
+                    cached._tag === 'TestEvaluationNotFound'
+                        ? [cached.store, cached.evaluation]
+                        : cached._tag,
                 diff:
                     diff._tag === 'TestEvaluationNotFound'
                         ? [diff.store, diff.testRunId]
@@ -443,10 +443,7 @@ it.effect(
                     limit: 100,
                 }),
             }).toEqual({
-                cached: [
-                    'InvalidCommandOptions',
-                    'person / default: the cached attempt has results for evaluation "occupation", which the suite no longer defines. Run without --cached.',
-                ],
+                cached: ['cache', 'occupation'],
                 diff: ['snapshot', baseline.id],
                 // The first summarize, the summarize without --cached, and diff.
                 calls: 3,

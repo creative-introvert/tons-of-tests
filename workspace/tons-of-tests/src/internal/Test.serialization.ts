@@ -1,10 +1,10 @@
-import {Effect, Schema, SchemaIssue} from 'effect';
+import {Effect, Schema} from 'effect';
 
 import {LabelSchema} from '../Label.js';
 import {TestEvaluationNotFound} from '../RepositoryError.js';
 import type {TestResult} from '../Test.js';
 import type {TestResultSchemas, TestRun} from '../Test.repository.js';
-import {TestValueError} from '../TestValueError.js';
+import {TestValueChanged, TestValueError} from '../TestValueError.js';
 
 /** Stable JSON object order, including records; array order remains significant. */
 export const stringifyJson = (value: Schema.Json): string => {
@@ -79,15 +79,7 @@ export const makeValueCodec = <T>(schema: Schema.Codec<T, unknown>) => {
             ),
         );
         if (!equals(value, restored)) {
-            return yield* new TestValueError({
-                ...context,
-                operation: 'roundTrip',
-                cause: new Schema.SchemaError(
-                    new SchemaIssue.InvalidValue({
-                        message: 'Decoding the saved JSON changed the value',
-                    }),
-                ),
-            });
+            return yield* new TestValueChanged(context);
         }
         return {json: canonical, value: restored};
     });

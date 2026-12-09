@@ -58,8 +58,8 @@ export type TestRepositoryShape = {
      * the suite's declared evaluation order at the time each result was saved.
      * Cached reads keep the same rows until the stream closes.
      * Results of an evaluation the suite no longer defines fail with
-     * `TestEvaluationNotFound`. If the attempt was already replaced, fail instead of
-     * reading its successor.
+     * `TestEvaluationNotFound`. If the attempt was already replaced, fail with
+     * `TestRunReplaced` instead of reading its successor.
      */
     getTestResultsStream: <
         I = unknown,

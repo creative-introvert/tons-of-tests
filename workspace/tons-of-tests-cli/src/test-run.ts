@@ -1,5 +1,5 @@
 import * as PT from '@creative-introvert/tons-of-tests';
-import {Effect, Option, Schema, Stream} from 'effect';
+import {Effect, Option, Stream} from 'effect';
 
 import type {AppConfigShape} from './Config.js';
 import {
@@ -31,7 +31,7 @@ export const selectVariants = Effect.fn('TestRun.variants')(function* <
               : Object.keys(suite.variants);
     if (names.length === 0) {
         return yield* new InvalidCommandOptions({
-            message: `${suite.name}: define at least one variant.`,
+            message: `${suite.name} defines no variants. Add one to run tests.`,
         });
     }
     return yield* Effect.forEach(names, name =>
@@ -59,7 +59,10 @@ export const resolveRun = Effect.fn('TestRun.resolve')(function* (
               });
     if (Option.isNone(selected)) {
         return yield* reference._tag === 'Run'
-            ? new PT.Error.TestRunNotFound({testRunId: reference.id})
+            ? new PT.Error.TestRunNotFound({
+                  testRunId: reference.id,
+                  store: 'snapshot',
+              })
             : new PT.Error.TestBaselineNotFound({
                   testSuiteName: name,
                   variant: reference.variant,
@@ -68,7 +71,7 @@ export const resolveRun = Effect.fn('TestRun.resolve')(function* (
     // Runs of other suites have other evaluations.
     if (selected.value.name !== name) {
         return yield* new InvalidCommandOptions({
-            message: `Run ${selected.value.id} belongs to suite ${selected.value.name}, not ${name}.`,
+            message: `run:${selected.value.id} belongs to suite ${selected.value.name}, not ${name}.`,
         });
     }
     if (selected.value.state !== 'Complete') {
@@ -76,36 +79,11 @@ export const resolveRun = Effect.fn('TestRun.resolve')(function* (
             testSuiteName: selected.value.name,
             testRunId: selected.value.id,
             variant: selected.value.variant,
+            state: selected.value.state,
         });
     }
     return selected.value;
 });
-
-/**
- * Explains how to recover when a reused cache attempt has results of an
- * evaluation the suite no longer defines. Passes every other error through.
- */
-export const explainRemovedEvaluation = <A, E, R>(
-    effect: Effect.Effect<A, E | PT.Error.TestEvaluationNotFound, R>,
-    identity: {readonly name: string; readonly variant: string},
-): Effect.Effect<
-    A,
-    E | PT.Error.TestEvaluationNotFound | InvalidCommandOptions,
-    R
-> =>
-    Effect.catchIf(
-        effect,
-        (error): error is PT.Error.TestEvaluationNotFound =>
-            isTestEvaluationNotFound(error) && error.store === 'cache',
-        error =>
-            Effect.fail(
-                new InvalidCommandOptions({
-                    message: `${identity.name} / ${identity.variant}: the cached attempt has results for evaluation ${JSON.stringify(error.evaluation)}, which the suite no longer defines. Run without --cached.`,
-                }),
-            ),
-    );
-
-const isTestEvaluationNotFound = Schema.is(PT.Error.TestEvaluationNotFound);
 
 /**
  * Finish and cache one variant before reporting. With `cached`, reuse only its
@@ -321,16 +299,13 @@ export const prepareReport = Effect.fn('TestRun.report')(function* <
     });
     const repository = yield* PT.TestRepository.TestRepository;
     const previous = yield* repository.getBaselineTestRun(selected.run);
-    const report = yield* explainRemovedEvaluation(
-        prepareRunReport<I>({
-            ...filters,
-            suite: config.testSuite,
-            displayConfig: config.displayConfig,
-            from: previous,
-            to: selected.run,
-            mode,
-        }),
-        selected.run,
-    );
+    const report = yield* prepareRunReport<I>({
+        ...filters,
+        suite: config.testSuite,
+        displayConfig: config.displayConfig,
+        from: previous,
+        to: selected.run,
+        mode,
+    });
     return {...report, reused: selected.reused, source: selected.source};
 });

@@ -31,8 +31,9 @@ import {
     RepositoryPathConflict,
     TestRunDuplicate,
     TestRunIncomplete,
-    TestRunNotCreated,
+    TestRunMismatch,
     TestRunNotFound,
+    TestRunReplaced,
 } from '../RepositoryError.js';
 import {
     checkFormat,
@@ -309,19 +310,35 @@ export const makeTestRepository = Effect.fnUntraced(function* (
             ? readRun(cache, run)
             : withSnapshot(Option.none<TestRun>(), sql => readRun(sql, run));
 
+    const isSameRun = (run: TestRun, found: TestRun) =>
+        found.name === run.name && found.variant === run.variant;
+
+    /** Explains why the store does not hold `run` as the caller described it. */
+    const runMissing = (run: TestRun, found: Option.Option<TestRun>) =>
+        run.store === 'cache'
+            ? new TestRunReplaced({
+                  testSuiteName: run.name,
+                  variant: run.variant,
+                  testRunId: run.id,
+              })
+            : Option.isNone(found)
+              ? new TestRunNotFound({testRunId: run.id, store: run.store})
+              : new TestRunMismatch({
+                    testRunId: run.id,
+                    testSuiteName: run.name,
+                    variant: run.variant,
+                    foundTestSuiteName: found.value.name,
+                    foundVariant: found.value.variant,
+                });
+
     const requireRun = Effect.fnUntraced(function* (
         sql: SqlClient.SqlClient,
         run: TestRun,
     ) {
         const found = yield* readRun(sql, run);
-        if (
-            Option.isNone(found) ||
-            found.value.name !== run.name ||
-            found.value.variant !== run.variant
-        ) {
-            return yield* new TestRunNotFound({testRunId: run.id});
-        }
-        return found.value;
+        if (Option.isSome(found) && isSameRun(run, found.value))
+            return found.value;
+        return yield* runMissing(run, found);
     });
 
     const writeRows = Effect.fnUntraced(function* (
@@ -366,7 +383,9 @@ export const makeTestRepository = Effect.fnUntraced(function* (
     ) {
         if (run.store !== 'cache') {
             return yield* Effect.die(
-                new Error('Only cached Running attempts accept result writes.'),
+                new Error(
+                    `${run.name} / ${run.variant}: run ${run.id} is a saved snapshot. Only cached runs in state Running accept results.`,
+                ),
             );
         }
         const codec = makeResultCodec(suite, run.name);
@@ -401,7 +420,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                     if (saved.state !== 'Running') {
                         return yield* Effect.die(
                             new Error(
-                                'Only Running test runs accept result writes.',
+                                `${run.name} / ${run.variant}: cached run ${run.id} is ${saved.state}. Only runs in state Running accept results.`,
                             ),
                         );
                     }
@@ -476,8 +495,9 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                     run.store === 'cache'
                         ? Option.some(yield* cacheReader)
                         : yield* snapshotReader;
+                // Only a missing snapshot file has no reader.
                 if (Option.isNone(selected))
-                    return yield* new TestRunNotFound({testRunId: run.id});
+                    return yield* runMissing(run, Option.none());
                 const sql = selected.value;
                 yield* requireRun(sql, run);
                 return Stream.paginate(
@@ -571,12 +591,15 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                 RETURNING *, 'cache' AS store;
             `,
                 );
-                return yield* Effect.fromOption(A.head(inserted)).pipe(
-                    Effect.mapError(
-                        () =>
-                            new TestRunNotCreated({testSuiteName: input.name}),
-                    ),
-                );
+                const created = A.head(inserted);
+                if (Option.isNone(created)) {
+                    return yield* Effect.die(
+                        new Error(
+                            `${input.name} / ${input.variant}: SQLite returned no row for the new cached run.`,
+                        ),
+                    );
+                }
+                return created.value;
             }),
         );
     });
@@ -592,7 +615,7 @@ export const makeTestRepository = Effect.fnUntraced(function* (
         `,
                 );
                 if (updated.length === 0)
-                    return yield* new TestRunNotFound({testRunId: run.id});
+                    return yield* runMissing(run, Option.none());
             }),
         );
 
@@ -666,34 +689,22 @@ export const makeTestRepository = Effect.fnUntraced(function* (
                 // incomplete attempt cannot create a snapshot file.
                 const selected = yield* Effect.forEach(runs, run =>
                     Effect.gen(function* () {
-                        const saved =
+                        const found =
                             run.store === 'cache' && reader !== undefined
-                                ? yield* requireRun(reader, run)
-                                : yield* getTestRun(run).pipe(
-                                      Effect.flatMap(
-                                          Option.match({
-                                              onNone: () =>
-                                                  Effect.fail(
-                                                      new TestRunNotFound({
-                                                          testRunId: run.id,
-                                                      }),
-                                                  ),
-                                              onSome: Effect.succeed,
-                                          }),
-                                      ),
-                                  );
+                                ? yield* readRun(reader, run)
+                                : yield* getTestRun(run);
                         if (
-                            saved.name !== run.name ||
-                            saved.variant !== run.variant
+                            Option.isNone(found) ||
+                            !isSameRun(run, found.value)
                         )
-                            return yield* new TestRunNotFound({
-                                testRunId: run.id,
-                            });
+                            return yield* runMissing(run, found);
+                        const saved = found.value;
                         if (saved.state !== 'Complete')
                             return yield* new TestRunIncomplete({
                                 testSuiteName: saved.name,
                                 testRunId: saved.id,
                                 variant: saved.variant,
+                                state: saved.state,
                             });
                         if (saved.store === 'snapshot' || reader === undefined)
                             return {run: saved, executionId: undefined};

@@ -5,7 +5,11 @@ import * as Aggregate from '../Aggregate.js';
 import * as Classify from '../Classify.js';
 import * as Score from '../Score.js';
 import * as Test from '../Test.js';
-import type {TestValueError} from '../TestValueError.js';
+import type {
+    TestVariantNotFound,
+    TestVariantRequired,
+} from '../RepositoryError.js';
+import type {TestValueChanged, TestValueError} from '../TestValueError.js';
 
 class First extends Context.Service<First, {value: number}>()('First') {}
 class Second extends Context.Service<Second, {value: number}>()('Second') {}
@@ -21,8 +25,9 @@ const schemas = {
 
 type LibraryError =
     | TestValueError
-    | Test.TestVariantRequired
-    | Test.TestVariantNotFound;
+    | TestValueChanged
+    | TestVariantRequired
+    | TestVariantNotFound;
 type FirstError = {readonly _tag: 'FirstError'};
 type SecondError = {readonly _tag: 'SecondError'};
 type CasesError = {readonly _tag: 'CasesError'};

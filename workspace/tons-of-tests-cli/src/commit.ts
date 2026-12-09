@@ -44,8 +44,9 @@ export const _commit = Effect.fnUntraced(function* <
                               variant,
                           });
                           if (Option.isNone(latest))
-                              return yield* new PT.Error.TestRunNotCreated({
+                              return yield* new PT.Error.TestRunNotCached({
                                   testSuiteName: testSuite.name,
+                                  variant,
                               });
                           return latest.value;
                       }),

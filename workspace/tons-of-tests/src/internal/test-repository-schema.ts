@@ -22,7 +22,12 @@ export const checkFormat = Effect.fnUntraced(function* (
 ) {
     const [saved] = yield* decodeVersion(yield* sql`PRAGMA user_version;`);
     if (saved.user_version !== format[store]) {
-        return yield* new RepositoryFormatError({store, path});
+        return yield* new RepositoryFormatError({
+            store,
+            path,
+            foundVersion: saved.user_version,
+            expectedVersion: format[store],
+        });
     }
 });
 
@@ -45,7 +50,12 @@ export const initializeSchema = Effect.fnUntraced(function* (
                 SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1;
             `;
             if (saved.user_version !== 0 || existing.length > 0) {
-                return yield* new RepositoryFormatError({store, path});
+                return yield* new RepositoryFormatError({
+                    store,
+                    path,
+                    foundVersion: saved.user_version,
+                    expectedVersion: format[store],
+                });
             }
             yield* sql`
                 CREATE TABLE ${sql(tables.testRuns)} (

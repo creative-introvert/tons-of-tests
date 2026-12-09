@@ -22,7 +22,6 @@ import {
 } from './common.js';
 import {
     executeRun,
-    explainRemovedEvaluation,
     resolveRun,
     selectVariants,
     type ReadableSuite,
@@ -105,10 +104,7 @@ export const summarizeRuns = Effect.fn('Stats.runs')(function* <
                     cached,
                     variant,
                 });
-                return yield* explainRemovedEvaluation(
-                    summarize(selected.run, selected.source),
-                    selected.run,
-                );
+                return yield* summarize(selected.run, selected.source);
             }),
         {concurrency: 1},
     );

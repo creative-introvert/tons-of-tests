@@ -26,7 +26,11 @@ import {
 export class DiffNonEmpty extends Schema.TaggedError<
     DiffNonEmpty,
     {readonly brand: unique symbol}
->()('DiffNonEmpty', {count: Schema.Int}) {}
+>()('DiffNonEmpty', {count: Schema.Int}) {
+    override get message() {
+        return `diff found ${this.count} changed, added, or removed ${this.count === 1 ? 'result' : 'results'}.`;
+    }
+}
 
 const exitOnDiff = Flag.Boolean('exit-on-diff').pipe(
     Flag.withDefault(false),
@@ -100,7 +104,7 @@ export const diff = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
                 const explicit = Option.isSome(from) || Option.isSome(to);
                 if (explicit && (Option.isNone(from) || Option.isNone(to))) {
                     return yield* new InvalidCommandOptions({
-                        message: 'Explicit diff requires both --from and --to.',
+                        message: 'Pass both --from and --to, or neither.',
                     });
                 }
                 if (

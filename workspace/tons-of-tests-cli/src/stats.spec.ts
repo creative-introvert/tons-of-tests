@@ -610,7 +610,7 @@ it.effect.each([
         }).pipe(Effect.provide(services)),
 );
 
-it.effect('stats --cached explains a removed evaluation in the cache', () =>
+it.effect('stats --cached fails on a removed evaluation in the cache', () =>
     Effect.gen(function* () {
         const {config} = twoEvaluations();
         const {second: _, ...first} = config.testSuite.evaluations;
@@ -625,13 +625,11 @@ it.effect('stats --cached explains a removed evaluation in the cache', () =>
             'stats',
             '--cached',
         ]).pipe(Effect.flip);
-        expect([
-            error._tag,
-            'message' in error ? error.message : undefined,
-        ]).toEqual([
-            'InvalidCommandOptions',
-            'two-evaluations / default: the cached attempt has results for evaluation "second", which the suite no longer defines. Run without --cached.',
-        ]);
+        expect(
+            error._tag === 'TestEvaluationNotFound'
+                ? [error.store, error.evaluation]
+                : error._tag,
+        ).toEqual(['cache', 'second']);
     }).pipe(Effect.provide(services)),
 );
 

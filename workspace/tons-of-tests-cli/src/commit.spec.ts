@@ -231,7 +231,7 @@ it.effect.each(['missing', 'failed'] as const)(
             }).toEqual({
                 tag:
                     state === 'missing'
-                        ? 'TestRunNotCreated'
+                        ? 'TestRunNotCached'
                         : 'TestRunIncomplete',
                 snapshots: before,
             });

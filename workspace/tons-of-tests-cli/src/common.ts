@@ -170,7 +170,7 @@ export const requireEvaluations = (
         ? Effect.void
         : Effect.fail(
               new InvalidCommandOptions({
-                  message: `${suite.name}: --evaluations lists ${unknown.map(name => JSON.stringify(name)).join(', ')}, which the suite does not define. Defined: ${Object.keys(suite.evaluations).join(', ')}.`,
+                  message: `${suite.name} has no evaluation ${unknown.map(name => JSON.stringify(name)).join(', ')}. Evaluations: ${Object.keys(suite.evaluations).join(', ')}.`,
               }),
           );
 };

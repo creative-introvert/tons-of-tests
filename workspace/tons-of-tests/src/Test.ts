@@ -2,7 +2,7 @@ import {
     type Array,
     type Effect,
     type Option,
-    Schema,
+    type Schema,
     type Stream,
 } from 'effect';
 
@@ -174,19 +174,6 @@ export type SelectedProgram<S> = Program<
     Effect.Services<ProgramEffect<S>>
 >;
 
-export class TestVariantRequired extends Schema.TaggedError<
-    TestVariantRequired,
-    {readonly brand: unique symbol}
->()('TestVariantRequired', {testSuiteName: Schema.String}) {}
-
-export class TestVariantNotFound extends Schema.TaggedError<
-    TestVariantNotFound,
-    {readonly brand: unique symbol}
->()('TestVariantNotFound', {
-    testSuiteName: Schema.String,
-    variant: Schema.String,
-}) {}
-
 /**
  * Defines either one `program` or named `variants` that share cases, schemas,
  * and evaluations. A single program has the permanent variant ID `default`.
@@ -299,7 +286,8 @@ export const all = internal.all;
  * rows found only in `from`, in `from` order. Empty complete runs are valid
  * comparison endpoints. Resolve missing baselines before calling. Both runs must
  * still exist in their stores; a cached attempt replaced by another execution
- * cannot be read. Incompatible codecs fail with `TestValueError`. Results of an
+ * cannot be read. Incompatible codecs fail with `TestValueError` or
+ * `TestValueChanged`. Results of an
  * evaluation the suite no longer defines fail with `TestEvaluationNotFound`.
  *
  * With `includeOnlyFrom: false`, skips rows found only in `from` without reading

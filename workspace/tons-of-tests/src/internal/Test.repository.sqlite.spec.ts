@@ -406,7 +406,7 @@ it.effect.each(['failure', 'interruption'] as const)(
                 latest: {...running, state: 'Failed'},
                 rows: [expect.objectContaining({id: 'result-2'})],
                 links: [running.id],
-                commit: 'TestRunNotFound',
+                commit: 'TestRunReplaced',
             });
         }).pipe(Effect.provide(TestRepository.TestLayer)),
 );
@@ -432,7 +432,7 @@ it.effect('a replaced running attempt cannot write results or finish', () =>
             (yield* repository
                 .insertTestResult(result(1), old, numberSuite)
                 .pipe(Effect.flip))._tag,
-        ).toBe('TestRunNotFound');
+        ).toBe('TestRunReplaced');
         yield* Deferred.succeed(finish, undefined);
         const exit = yield* Fiber.join(first);
         expect({
@@ -1358,8 +1358,8 @@ it.effect(
                 }).toEqual({
                     read: rows,
                     old: Option.none(),
-                    commit: 'TestRunNotFound',
-                    staleRead: 'TestRunNotFound',
+                    commit: 'TestRunReplaced',
+                    staleRead: 'TestRunReplaced',
                 });
             }).pipe(Effect.provide(TestRepository.layer(options)));
         }).pipe(Effect.scoped, Effect.provide(repositoryServices)),

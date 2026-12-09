@@ -395,29 +395,36 @@ it.effect.each([
     }),
 );
 
+const encodeFailure = {
+    _tag: 'TestValueError',
+    operation: 'encode',
+    cause: {_tag: 'SchemaError'},
+} as const;
+const changed = {_tag: 'TestValueChanged'} as const;
+
 const invalidInputs: ReadonlyArray<{
     name: string;
     schema: Schema.Codec<unknown, unknown>;
     value: unknown;
-    operation: 'encode' | 'roundTrip';
+    error: typeof encodeFailure | typeof changed;
 }> = [
     {
         name: 'bigint without a known encoding',
         schema: Schema.Unknown,
         value: 1n,
-        operation: 'encode',
+        error: encodeFailure,
     },
     {
         name: 'an undeclared field',
         schema: Schema.Struct({amount: Schema.BigInt}),
         value: {amount: 1n, extra: true},
-        operation: 'encode',
+        error: encodeFailure,
     },
     {
         name: 'an ambiguous union',
         schema: Schema.Union([Schema.BigInt, Schema.String]),
         value: '123',
-        operation: 'roundTrip',
+        error: changed,
     },
     {
         name: 'a lossy custom transformation',
@@ -430,13 +437,13 @@ const invalidInputs: ReadonlyArray<{
             ),
         ),
         value: 'KEEP THIS',
-        operation: 'roundTrip',
+        error: changed,
     },
 ];
 
 it.effect.each(invalidInputs)(
     'rejects $name before running the program',
-    ({schema, value, operation}) =>
+    ({schema, value, error: expected}) =>
         Effect.gen(function* () {
             let calls = 0;
             const error = yield* Test.all({
@@ -449,12 +456,10 @@ it.effect.each(invalidInputs)(
             expect({calls, error}).toMatchObject({
                 calls: 0,
                 error: {
-                    _tag: 'TestValueError',
+                    ...expected,
                     suite: 'invalid-input',
                     caseNumber: 1,
                     field: 'testCase.input',
-                    operation,
-                    cause: {_tag: 'SchemaError'},
                 },
             });
         }),
@@ -558,12 +563,8 @@ it.effect(
                 .pipe(Effect.flip);
             expect({
                 errors: [saveError, displayError].map(error =>
-                    error._tag === 'TestValueError'
-                        ? {
-                              tag: error._tag,
-                              field: error.field,
-                              operation: error.operation,
-                          }
+                    error._tag === 'TestValueChanged'
+                        ? {tag: error._tag, field: error.field}
                         : error._tag,
                 ),
                 state: run.state,
@@ -573,9 +574,8 @@ it.effect(
                 commit: commitError._tag,
             }).toEqual({
                 errors: Array.from({length: 2}, () => ({
-                    tag: 'TestValueError',
+                    tag: 'TestValueChanged',
                     field: 'evaluation.result',
-                    operation: 'roundTrip',
                 })),
                 state: 'Failed',
                 saved: [],

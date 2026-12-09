@@ -467,8 +467,9 @@ type LibraryError =
     | DiffNonEmpty
     | InvalidCommandOptions
     | PlatformError
-    | PT.Test.TestVariantNotFound
-    | PT.Test.TestVariantRequired
+    | PT.Error.TestVariantNotFound
+    | PT.Error.TestVariantRequired
+    | PT.Error.TestRunNotCached
     | CliError
     | PT.Error.RepositoryError;
 t.it(

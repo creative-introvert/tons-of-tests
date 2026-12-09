@@ -1,10 +1,6 @@
 import {Schema} from 'effect';
 
-/** A suite value could not be converted without losing information. */
-export class TestValueError extends Schema.TaggedError<
-    TestValueError,
-    {readonly brand: unique symbol}
->()('TestValueError', {
+const location = {
     suite: Schema.String,
     caseNumber: Schema.Int,
     evaluation: Schema.optionalKey(Schema.String),
@@ -16,14 +12,46 @@ export class TestValueError extends Schema.TaggedError<
         'evaluation.label',
         'evaluation.score',
     ]),
+};
+
+const describeLocation = (error: {
+    readonly suite: string;
+    readonly caseNumber: number;
+    readonly evaluation?: string;
+}) =>
+    error.evaluation === undefined
+        ? `${error.suite}, case ${error.caseNumber}`
+        : `${error.suite}, case ${error.caseNumber}, evaluation ${JSON.stringify(error.evaluation)}`;
+
+/** A suite value does not match its schema. */
+export class TestValueError extends Schema.TaggedError<
+    TestValueError,
+    {readonly brand: unique symbol}
+>()('TestValueError', {
+    ...location,
     operation: Schema.Literals(['encode', 'decode', 'roundTrip']),
     cause: Schema.instanceOf(Schema.SchemaError),
 }) {
     override get message() {
-        const evaluation =
-            this.evaluation === undefined
-                ? ''
-                : `, evaluation ${this.evaluation}`;
-        return `${this.suite}, case ${this.caseNumber}${evaluation}, ${this.field} (${this.operation}): ${this.cause.message}`;
+        const problem =
+            this.operation === 'encode'
+                ? `${this.field} does not match its schema, so it cannot be saved`
+                : this.operation === 'decode'
+                  ? `the saved ${this.field} does not match the current schema`
+                  : `${this.field} cannot be read back after saving it as JSON`;
+        return `${describeLocation(this)}: ${problem}.\n${this.cause.message}`;
+    }
+}
+
+/**
+ * Saving a suite value as JSON and reading it back gave a different value.
+ * The value's schema loses information.
+ */
+export class TestValueChanged extends Schema.TaggedError<
+    TestValueChanged,
+    {readonly brand: unique symbol}
+>()('TestValueChanged', location) {
+    override get message() {
+        return `${describeLocation(this)}: ${this.field} changed after it was saved as JSON and read back. Its schema loses information.`;
     }
 }

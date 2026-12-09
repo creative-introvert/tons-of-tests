@@ -7,6 +7,7 @@ import {Digest} from 'effect/crypto';
 import type {AppConfigShape} from './Config.js';
 import {commit} from './commit.js';
 import {DiffNonEmpty, diff} from './diff.js';
+import {isKnownFailure, reportFailure} from './errors.js';
 import {summarize} from './summarize.js';
 import {stats} from './stats.js';
 import {runs} from './runs.js';
@@ -195,6 +196,8 @@ export function run<I, O, T, E>(
                 process.exitCode = 1;
             }),
         ),
+        // Callers of `effect` receive these failures unchanged.
+        Effect.catchIf(isKnownFailure, error => reportFailure(error, config)),
         Effect.provideService(References.MinimumLogLevel, 'Info'),
         NodeRuntime.runMain,
     );

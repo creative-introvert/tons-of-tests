@@ -20,7 +20,6 @@ import type {
     TestSuitePrograms,
     TestSuiteServices,
 } from '../Test.js';
-import {TestVariantNotFound, TestVariantRequired} from '../Test.js';
 import {
     TestRepository,
     type TestRepositoryShape,
@@ -31,8 +30,11 @@ import {
     type RepositoryError,
     TestRunIncomplete,
     TestRunNotFound,
+    TestRunReplaced,
+    TestVariantNotFound,
+    TestVariantRequired,
 } from '../RepositoryError.js';
-import type {TestValueError} from '../TestValueError.js';
+import type {TestValueChanged, TestValueError} from '../TestValueError.js';
 import {NEUTRAL, type Valence} from '../Valence.js';
 import {
     makeResultCodec,
@@ -200,6 +202,7 @@ export function selectVariant(
                           new TestVariantNotFound({
                               testSuiteName: suite.name,
                               variant,
+                              variants: ['default'],
                           }),
                       );
             }
@@ -239,9 +242,13 @@ export function selectVariant(
                     );
                 }
             }
+            const variants = Object.keys(suite.variants);
             if (variant === undefined) {
                 return Effect.fail(
-                    new TestVariantRequired({testSuiteName: suite.name}),
+                    new TestVariantRequired({
+                        testSuiteName: suite.name,
+                        variants,
+                    }),
                 );
             }
             return Object.hasOwn(suite.variants, variant)
@@ -253,6 +260,7 @@ export function selectVariant(
                       new TestVariantNotFound({
                           testSuiteName: suite.name,
                           variant,
+                          variants,
                       }),
                   );
         },
@@ -268,6 +276,7 @@ export function all<I, O, T, V extends EvaluationsBound, S = never>(
     | TestSuiteError<S>
     | EvaluationsError<V>
     | TestValueError
+    | TestValueChanged
     | TestVariantRequired
     | TestVariantNotFound,
     TestSuiteServices<S> | EvaluationsServices<V>
@@ -297,7 +306,11 @@ const executeAll = <I, O, T, E, R>(
     }: {variant?: string | undefined; concurrency?: number | undefined},
 ): Stream.Stream<
     TestResult<I>,
-    E | TestValueError | TestVariantRequired | TestVariantNotFound,
+    | E
+    | TestValueError
+    | TestValueChanged
+    | TestVariantRequired
+    | TestVariantNotFound,
     R
 > => {
     const {testCases, evaluations, schemas} = suite;
@@ -450,13 +463,20 @@ const requireComplete = Effect.fnUntraced(function* (
 ) {
     const saved = yield* repository.getTestRun(run);
     if (Option.isNone(saved)) {
-        return yield* new TestRunNotFound({testRunId: run.id});
+        return yield* run.store === 'cache'
+            ? new TestRunReplaced({
+                  testSuiteName: run.name,
+                  variant: run.variant,
+                  testRunId: run.id,
+              })
+            : new TestRunNotFound({testRunId: run.id, store: run.store});
     }
     if (saved.value.state !== 'Complete') {
         return yield* new TestRunIncomplete({
             testSuiteName: saved.value.name,
             testRunId: saved.value.id,
             variant: saved.value.variant,
+            state: saved.value.state,
         });
     }
     return saved.value;
