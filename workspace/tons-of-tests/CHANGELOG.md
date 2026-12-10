@@ -1,5 +1,11 @@
 # @creative-introvert/tons-of-tests
 
+## 3.0.0-rc.8
+
+### Minor Changes
+
+- Feat: Units, Legend.
+
 ## 3.0.0-rc.7
 
 ### Minor Changes
