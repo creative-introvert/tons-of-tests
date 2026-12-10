@@ -218,6 +218,58 @@ it.effect.each<{
         }),
 );
 
+const msSuite = {
+    ...suite,
+    evaluations: {error: {...suite.evaluations.error, unit: 'ms'}},
+};
+
+it.effect('shows the unit after each measure and baseline measure', () =>
+    Effect.gen(function* () {
+        const rows = yield* readTable(
+            Show.prepareResults(
+                Stream.make(
+                    {
+                        result: result({measure: 1e-9}),
+                        baselineResult: Option.some(result({measure: 2})),
+                    },
+                    {
+                        result: result(),
+                        baselineResult: Option.none(),
+                    },
+                ),
+                {suite: msSuite, hasBaseline: true},
+            ),
+        );
+        expect(rows.map(row => [row.measure, row['baseline measure']])).toEqual(
+            [
+                ['1e-9 ms', '2 ms'],
+                ['', ''],
+            ],
+        );
+    }),
+);
+
+it.effect('shows the unit after from measure, to measure, and Δ measure', () =>
+    Effect.gen(function* () {
+        const [row] = yield* readTable(
+            Show.prepareComparison(
+                Stream.make({
+                    _tag: 'Matched' as const,
+                    from: result({measure: 3}),
+                    to: result({measure: 0}),
+                    changed: true,
+                }),
+                {from: Option.some(run), to: run, suite: msSuite},
+            ),
+        );
+        expect([
+            row['from measure'],
+            row['to measure'],
+            row['Δ measure'],
+        ]).toEqual(['3 ms', '0 ms', colors.green('-3 ms')]);
+    }),
+);
+
 it.effect('shows an added row’s label in the new-result colors', () =>
     Effect.gen(function* () {
         const [row] = yield* readTable(

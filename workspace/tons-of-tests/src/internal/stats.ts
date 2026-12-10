@@ -77,7 +77,45 @@ const aggregateCells = (
               });
     });
 
-/** One row per evaluation of one run. */
+/**
+ * One row per evaluation or aggregate with a description, in declared order:
+ * each evaluation, then its aggregates. Empty when nothing has a description.
+ * Each evaluation and aggregate appears once, even when `stats` spans runs.
+ */
+const showLegend = (
+    displayConfig: Partial<DisplayConfig> | undefined,
+    stats: ReadonlyArray<EvaluationStats>,
+): string => {
+    const rows = new Map<string, string[]>();
+    for (const {evaluation, description, aggregates} of stats) {
+        if (description !== undefined)
+            rows.set(JSON.stringify([evaluation]), [
+                evaluation,
+                '',
+                description,
+            ]);
+        for (const aggregate of aggregates)
+            if (aggregate.description !== undefined)
+                rows.set(JSON.stringify([evaluation, aggregate.name]), [
+                    evaluation,
+                    aggregate.name,
+                    aggregate.description,
+                ]);
+    }
+    return rows.size === 0
+        ? ''
+        : showTable(
+              displayConfig,
+              'LEGEND',
+              ['evaluation', 'aggregate', 'description'],
+              [...rows.values()],
+          );
+};
+
+/**
+ * One row per evaluation of one run. A LEGEND table follows when an evaluation
+ * or aggregate has a description.
+ */
 export const showStats = ({
     stats,
     displayConfig,
@@ -86,19 +124,24 @@ export const showStats = ({
     displayConfig?: Partial<DisplayConfig> | undefined;
 }): string => {
     const names = aggregateNames(stats);
-    return showTable(
-        displayConfig,
-        'STATS',
-        ['evaluation', 'cases', ...names],
-        stats.map(evaluation => [
-            evaluation.evaluation,
-            String(evaluation.cases),
-            ...aggregateCells(names, evaluation),
-        ]),
+    return (
+        showTable(
+            displayConfig,
+            'STATS',
+            ['evaluation', 'cases', ...names],
+            stats.map(evaluation => [
+                evaluation.evaluation,
+                String(evaluation.cases),
+                ...aggregateCells(names, evaluation),
+            ]),
+        ) + showLegend(displayConfig, stats)
     );
 };
 
-/** One row per evaluation per run. A variant without a baseline gets one row of `-`. */
+/**
+ * One row per evaluation per run. A variant without a baseline gets one row of `-`.
+ * A LEGEND table follows when an evaluation or aggregate has a description.
+ */
 export const showRunStats = ({
     stats: runs,
     displayConfig,
@@ -106,12 +149,11 @@ export const showRunStats = ({
     stats: ReadonlyArray<RunStats>;
     displayConfig?: Partial<DisplayConfig> | undefined;
 }): string => {
-    const names = aggregateNames(
-        runs.flatMap(({stats}) =>
-            Option.isSome(stats) ? stats.value.evaluations : [],
-        ),
+    const evaluations = runs.flatMap(({stats}) =>
+        Option.isSome(stats) ? stats.value.evaluations : [],
     );
-    return showTable(
+    const names = aggregateNames(evaluations);
+    const table = showTable(
         displayConfig,
         'STATS',
         [
@@ -156,11 +198,13 @@ export const showRunStats = ({
             ]);
         }),
     );
+    return table + showLegend(displayConfig, evaluations);
 };
 
 /**
  * One row per aggregate of each evaluation in `to`. `Δ` is `to - from`,
  * colored by the aggregate's valence. A missing side shows `-`, and so does `Δ`.
+ * A LEGEND table for `to` follows when an evaluation or aggregate has a description.
  */
 export const showDiffStats = ({
     from,
@@ -172,7 +216,7 @@ export const showDiffStats = ({
     displayConfig?: Partial<DisplayConfig> | undefined;
 }): string => {
     const cfg = {...makeDefault(), ...displayConfig};
-    return showTable(
+    const table = showTable(
         displayConfig,
         'STATS',
         ['evaluation', 'aggregate', 'from', 'to', 'Δ'],
@@ -223,4 +267,5 @@ export const showDiffStats = ({
             });
         }),
     );
+    return table + showLegend(displayConfig, to);
 };

@@ -6,19 +6,24 @@ import {NEUTRAL} from './Valence.js';
 /*
  * Measure aggregates skip results without a measure. Except for `count`, they
  * return `Option.none()` when no result has a measure, and use their evaluation's
- * valence.
+ * valence and unit. `count` has no unit.
  */
 
-type Options = {readonly name?: string};
+type Options = {
+    readonly name?: string;
+    readonly description?: string;
+    /** See `Aggregate.make`. Use it for units that go before the number, such as `$`. */
+    readonly format?: (value: number, unit: string | undefined) => string;
+};
 
 const fold = (
-    name: string,
+    options: Options & {readonly name: string},
     finish: (state: {n: number; value: number}) => number,
     step: (value: number, measure: number) => number,
     initial: number,
 ) =>
     Aggregate.make({
-        name,
+        ...options,
         initial: () => ({n: 0, value: initial}),
         step: (state, {measure}) =>
             measure === undefined
@@ -29,21 +34,40 @@ const fold = (
     });
 
 /** Arithmetic mean. */
-export const mean = ({name = 'mean'}: Options = {}): Aggregate.Aggregate =>
+export const mean = ({
+    name = 'mean',
+    ...options
+}: Options = {}): Aggregate.Aggregate =>
     fold(
-        name,
+        {...options, name},
         ({n, value}) => value / n,
         (sum, measure) => sum + measure,
         0,
     );
 
 /** Smallest measure. */
-export const min = ({name = 'min'}: Options = {}): Aggregate.Aggregate =>
-    fold(name, ({value}) => value, Math.min, Number.POSITIVE_INFINITY);
+export const min = ({
+    name = 'min',
+    ...options
+}: Options = {}): Aggregate.Aggregate =>
+    fold(
+        {...options, name},
+        ({value}) => value,
+        Math.min,
+        Number.POSITIVE_INFINITY,
+    );
 
 /** Largest measure. */
-export const max = ({name = 'max'}: Options = {}): Aggregate.Aggregate =>
-    fold(name, ({value}) => value, Math.max, Number.NEGATIVE_INFINITY);
+export const max = ({
+    name = 'max',
+    ...options
+}: Options = {}): Aggregate.Aggregate =>
+    fold(
+        {...options, name},
+        ({value}) => value,
+        Math.max,
+        Number.NEGATIVE_INFINITY,
+    );
 
 /**
  * Sorts the measures and takes the zero-based rank `p / 100 * (n - 1)`. Between
@@ -55,6 +79,7 @@ export const max = ({name = 'max'}: Options = {}): Aggregate.Aggregate =>
 export const percentile = ({
     p,
     name = `p${p}`,
+    ...options
 }: Options & {readonly p: number}): Aggregate.Aggregate => {
     if (!Number.isFinite(p) || p < 0 || p > 100) {
         throw new RangeError(
@@ -62,6 +87,7 @@ export const percentile = ({
         );
     }
     return Aggregate.make({
+        ...options,
         name,
         initial: (): number[] => [],
         step: (measures, {measure}) => {
@@ -84,14 +110,21 @@ export const percentile = ({
 };
 
 /** `percentile` at 50. Keeps every measure of its evaluation. */
-export const median = ({name = 'median'}: Options = {}): Aggregate.Aggregate =>
-    percentile({p: 50, name});
+export const median = ({
+    name = 'median',
+    ...options
+}: Options = {}): Aggregate.Aggregate => percentile({...options, p: 50, name});
 
 /** Number of results with a measure. Default name: `count`. */
-export const count = ({name = 'count'}: Options = {}): Aggregate.Aggregate =>
+export const count = ({
+    name = 'count',
+    ...options
+}: Options = {}): Aggregate.Aggregate =>
     Aggregate.make({
+        ...options,
         name,
         valence: NEUTRAL,
+        unit: null,
         initial: () => 0,
         step: (n, {measure}) => (measure === undefined ? n : n + 1),
         finish: n => Option.some(n),

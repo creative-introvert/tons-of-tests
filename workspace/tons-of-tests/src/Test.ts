@@ -54,6 +54,13 @@ export type Evaluation<O, T, A, B, E = never, R = never> = {
     };
     /** What a higher measure means. Defaults to `Valence.NEUTRAL`. */
     readonly valence?: Valence;
+    /**
+     * Unit of `measure`, such as `%` or `ms`. Reports show it after each measure.
+     * Aggregates use it unless they set their own `unit`.
+     */
+    readonly unit?: string;
+    /** What the evaluation measures. Reports list it in the LEGEND table under STATS. */
+    readonly description?: string;
     readonly evaluate: Evaluate<O, T, A, B, E, R>;
     readonly aggregates: Array.NonEmptyReadonlyArray<Aggregate<A, B>>;
 };
@@ -255,6 +262,7 @@ export type TestResultComparison<R extends TestResult = TestResult> =
 /** The stats of one evaluation in one run. */
 export type EvaluationStats = {
     readonly evaluation: string;
+    readonly description?: string;
     /** Results of this evaluation that passed the filter, one per case. */
     readonly cases: number;
     /** In declared order. */
@@ -262,6 +270,8 @@ export type EvaluationStats = {
         readonly name: string;
         /** The aggregate's valence, else its evaluation's, else `NEUTRAL`. */
         readonly valence: Valence;
+        readonly description?: string;
+        /** Formats a value with the aggregate's unit. */
         readonly format: (value: number) => string;
         /** `None` when the aggregate had nothing to report. */
         readonly value: Option.Option<number>;

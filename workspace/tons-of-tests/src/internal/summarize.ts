@@ -17,6 +17,7 @@ import {
     showHeader,
     showRow,
     showTitle,
+    withUnit,
 } from './common.js';
 import {makeDefault, showLabel} from './DisplayConfig.js';
 import {formatDiff} from './format-diff.js';
@@ -28,14 +29,15 @@ type Suite<I> = TestResultSchemas<I, EvaluationsBound> & {
 };
 
 /**
- * Looks up valences by evaluation. A label takes its valence from its
+ * Looks up valences and units by evaluation. A label takes its valence from its
  * evaluation's `Label.count` or `Label.share` aggregate, else from the defaults.
  */
-const makeValences = (evaluations: EvaluationsBound) => {
+const makeEvaluationLookup = (evaluations: EvaluationsBound) => {
     const byEvaluation = new Map(
         Object.entries(evaluations).map(([name, evaluation]) => [
             name,
             {
+                unit: evaluation.unit,
                 measure: evaluation.valence ?? NEUTRAL,
                 labels: new Map(
                     evaluation.aggregates.flatMap(({label, valence}) =>
@@ -53,14 +55,20 @@ const makeValences = (evaluations: EvaluationsBound) => {
             defaultValence(label),
         measure: (evaluation: string): Valence =>
             byEvaluation.get(evaluation)?.measure ?? NEUTRAL,
+        unit: (evaluation: string): string | undefined =>
+            byEvaluation.get(evaluation)?.unit,
     };
 };
 
 const showJson = (value: unknown): string[] =>
     JSON.stringify(value, null, 2).split('\n');
 
-const showMeasure = (result: {readonly measure?: number}): string =>
-    result.measure === undefined ? '' : String(result.measure);
+/** Keeps the exact measure, such as `1e-9`. */
+const showMeasure = (
+    result: {readonly measure?: number},
+    unit: string | undefined,
+): string =>
+    result.measure === undefined ? '' : withUnit(String(result.measure), unit);
 
 const showDiff = (expected: unknown, actual: unknown): string[] =>
     formatDiff(diff(expected, actual))?.split('\n') ?? [];
@@ -110,7 +118,7 @@ export const prepareResults = Effect.fnUntraced(function* <I, E, R>(
     },
 ) {
     const codec = makeResultCodec(suite, suite.name);
-    const valences = makeValences(suite.evaluations);
+    const evaluations = makeEvaluationLookup(suite.evaluations);
     const cfg = {...makeDefault(), ...displayConfig};
     const labels = [
         '#/∑',
@@ -140,9 +148,10 @@ export const prepareResults = Effect.fnUntraced(function* <I, E, R>(
                     showLabel(
                         cfg,
                         result.label,
-                        valences.label(result.evaluation, result.label),
+                        evaluations.label(result.evaluation, result.label),
                         isNew,
                     );
+                const unit = evaluations.unit(current.evaluation);
                 const fields: string[][] = [
                     [''],
                     [
@@ -155,7 +164,7 @@ export const prepareResults = Effect.fnUntraced(function* <I, E, R>(
                     showJson(current.input),
                     showJson(current.expected),
                     [showResultLabel(current, baseline === undefined)],
-                    [showMeasure(current)],
+                    [showMeasure(current, unit)],
                     showDiff(current.expected, current.actual),
                 ];
                 if (hasBaseline) {
@@ -163,7 +172,9 @@ export const prepareResults = Effect.fnUntraced(function* <I, E, R>(
                         baseline === undefined
                             ? ['']
                             : [showResultLabel(baseline, false)],
-                        baseline === undefined ? [''] : [showMeasure(baseline)],
+                        baseline === undefined
+                            ? ['']
+                            : [showMeasure(baseline, unit)],
                         baseline === undefined
                             ? []
                             : showDiff(current.expected, baseline.actual),
@@ -208,7 +219,7 @@ export const prepareComparison = Effect.fnUntraced(function* <I, E, R>(
 ) {
     const cfg = {...makeDefault(), ...displayConfig};
     const codec = makeResultCodec(suite, suite.name);
-    const valences = makeValences(suite.evaluations);
+    const evaluations = makeEvaluationLookup(suite.evaluations);
     const labels = [
         '#/∑',
         'change',
@@ -239,6 +250,7 @@ export const prepareComparison = Effect.fnUntraced(function* <I, E, R>(
                     comparison._tag === 'OnlyFrom'
                         ? comparison.from.evaluation
                         : comparison.to.evaluation;
+                const unit = evaluations.unit(evaluation);
                 const showSide = (
                     side: typeof fromResult,
                     isNew: boolean,
@@ -249,10 +261,10 @@ export const prepareComparison = Effect.fnUntraced(function* <I, E, R>(
                               showLabel(
                                   cfg,
                                   side.label,
-                                  valences.label(evaluation, side.label),
+                                  evaluations.label(evaluation, side.label),
                                   isNew,
                               ),
-                              showMeasure(side),
+                              showMeasure(side, unit),
                               JSON.stringify(side.expected, null, 2),
                               JSON.stringify(side.actual, null, 2),
                           ];
@@ -269,9 +281,12 @@ export const prepareComparison = Effect.fnUntraced(function* <I, E, R>(
                         : colorChange(
                               cfg,
                               toResult.measure - fromResult.measure,
-                              valences.measure(evaluation),
-                              formatNumber(
-                                  toResult.measure - fromResult.measure,
+                              evaluations.measure(evaluation),
+                              withUnit(
+                                  formatNumber(
+                                      toResult.measure - fromResult.measure,
+                                  ),
+                                  unit,
                               ),
                           );
                 const fields = [

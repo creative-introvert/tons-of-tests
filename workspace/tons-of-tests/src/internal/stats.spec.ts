@@ -3,7 +3,10 @@ import colors from 'ansi-colors';
 import {Effect, Option, Schema} from 'effect';
 
 import * as Aggregate from '../Aggregate.js';
+import * as Label from '../Label.js';
+import * as Measure from '../Measure.js';
 import * as Show from '../Show.js';
+import type {RunStats} from '../Show.js';
 import * as Test from '../Test.js';
 import type {EvaluationStats} from '../Test.js';
 import {NEGATIVE, NEUTRAL, POSITIVE, type Valence} from '../Valence.js';
@@ -185,49 +188,104 @@ it("matches each evaluation's own baseline when evaluations share an aggregate n
     ]);
 });
 
+/** Stats of one `judge` evaluation after one `TP` result with `measure`. */
+const computeStats = Effect.fnUntraced(function* (
+    {unit, aggregate}: {unit?: string; aggregate: Aggregate.Aggregate},
+    measure: number,
+) {
+    const stats = yield* Test.makeRunStats({
+        name: 'suite',
+        evaluations: {
+            judge: {
+                schemas: {actual: Schema.Null, expected: Schema.Null},
+                ...(unit === undefined ? {} : {unit}),
+                evaluate: () =>
+                    Effect.succeed({actual: null, expected: null, label: 'TP'}),
+                aggregates: [aggregate],
+            },
+        },
+    });
+    stats.add({
+        id: 'id',
+        caseHash: 'hash',
+        evaluation: 'judge',
+        caseIndex: 0,
+        label: 'TP',
+        measure,
+        input: null,
+        actual: null,
+        expected: null,
+        tags: [],
+    });
+    return stats.finish();
+});
+
+it.effect.each<{
+    case: string;
+    unit?: string;
+    aggregate: Aggregate.Aggregate;
+    cell: string;
+}>([
+    {
+        case: "an aggregate uses its evaluation's unit",
+        unit: '%',
+        aggregate: Measure.mean(),
+        cell: '2.50 %',
+    },
+    {
+        case: 'no unit',
+        aggregate: Measure.mean(),
+        cell: '2.50',
+    },
+    {
+        case: "an aggregate with no unit ignores its evaluation's unit",
+        unit: '%',
+        aggregate: Label.share({label: 'TP'}),
+        cell: '1.00',
+    },
+    {
+        case: "an aggregate's own unit replaces its evaluation's unit",
+        unit: '%',
+        aggregate: Aggregate.make({
+            name: 'sum',
+            unit: 'ms',
+            initial: () => 0,
+            step: (total, {measure = 0}) => total + measure,
+            finish: total => Option.some(total),
+        }),
+        cell: '2.50 ms',
+    },
+    {
+        case: 'a custom format receives the unit',
+        unit: '$',
+        aggregate: Measure.mean({
+            format: (value, unit) => `${unit}${value.toFixed(2)}`,
+        }),
+        cell: '$2.50',
+    },
+])('shows the unit in STATS: $case', ({unit, aggregate, cell}) =>
+    Effect.gen(function* () {
+        const stats = yield* computeStats(
+            unit === undefined ? {aggregate} : {unit, aggregate},
+            2.5,
+        );
+        expect(lastRow(Show.stats({stats})).at(-1)).toBe(cell);
+    }),
+);
+
 it.effect('shows from, to, and Δ with the format given to Aggregate.make', () =>
     Effect.gen(function* () {
         const latency = Aggregate.make({
             name: 'latency',
-            format: value => `${value} ms`,
+            unit: 'ms',
+            format: (value, unit) => `${value} ${unit}`,
             initial: () => 0,
             step: (total, {measure = 0}) => total + measure,
             finish: total => Option.some(total),
         });
-        const suite = {
-            name: 'suite',
-            evaluations: {
-                judge: {
-                    schemas: {actual: Schema.Null, expected: Schema.Null},
-                    evaluate: () =>
-                        Effect.succeed({
-                            actual: null,
-                            expected: null,
-                            label: 'TP',
-                        }),
-                    aggregates: [latency] as const,
-                },
-            },
-        };
-        const computeStats = Effect.fnUntraced(function* (measure: number) {
-            const stats = yield* Test.makeRunStats(suite);
-            stats.add({
-                id: 'id',
-                caseHash: 'hash',
-                evaluation: 'judge',
-                caseIndex: 0,
-                label: 'TP',
-                measure,
-                input: null,
-                actual: null,
-                expected: null,
-                tags: [],
-            });
-            return stats.finish();
-        });
         const output = Show.diffStats({
-            from: Option.some(yield* computeStats(10)),
-            to: yield* computeStats(12),
+            from: Option.some(yield* computeStats({aggregate: latency}, 10)),
+            to: yield* computeStats({aggregate: latency}, 12),
         });
         expect(rows(output).at(-1)).toEqual([
             'judge',
@@ -238,6 +296,72 @@ it.effect('shows from, to, and Δ with the format given to Aggregate.make', () =
         ]);
     }),
 );
+
+const describedStats: EvaluationStats[] = [
+    {
+        evaluation: 'quality',
+        description: 'How good the answer is.',
+        cases: 1,
+        aggregates: [
+            {
+                ...aggregate('mean', Option.some(1)),
+                description: 'Average score.',
+            },
+            aggregate('count', Option.some(1)),
+        ],
+    },
+    {
+        evaluation: 'latency',
+        cases: 1,
+        aggregates: [aggregate('mean', Option.some(2))],
+    },
+];
+
+const describedRows = [
+    ['quality', '', 'How good the answer is.'],
+    ['quality', 'mean', 'Average score.'],
+];
+
+it.each([
+    {name: 'Show.stats', show: () => Show.stats({stats: describedStats})},
+    {
+        name: 'Show.diffStats',
+        show: () => Show.diffStats({from: Option.none(), to: describedStats}),
+    },
+])('$name lists described evaluations and aggregates in LEGEND', ({show}) => {
+    expect(legendRows(show())).toEqual(describedRows);
+});
+
+it('Show.runStats lists each LEGEND row once across runs', () => {
+    const run = (variant: string): RunStats => ({
+        suite: 'suite',
+        variant,
+        source: 'cache',
+        removed: false,
+        stats: Option.some({
+            run: {
+                id: 1,
+                suite: 'suite',
+                variant,
+                store: 'cache',
+                state: 'Complete',
+            },
+            evaluations: describedStats,
+        }),
+    });
+    expect(legendRows(Show.runStats({stats: [run('A'), run('B')]}))).toEqual(
+        describedRows,
+    );
+});
+
+/** Rows of the LEGEND table, without its title and header. */
+const legendRows = (output: string) => {
+    const all = rows(output);
+    const title = all.findIndex(
+        ([cell]) => colors.unstyle(cell ?? '') === 'LEGEND',
+    );
+    return title === -1 ? [] : all.slice(title + 2);
+};
 
 /** Cells of each table row, keeping their colors. */
 const rows = (output: string) => {

@@ -108,6 +108,10 @@ export const showRow = (
 export const formatNumber = (n: number): string =>
     Number.isInteger(n) ? String(n) : n.toFixed(2);
 
+/** Appends a space and `unit` when there is a unit. */
+export const withUnit = (text: string, unit: string | undefined): string =>
+    unit === undefined ? text : `${text} ${unit}`;
+
 /** Green when a change is better, red when it is worse, else uncolored. */
 export const colorChange = (
     cfg: Pick<DisplayConfig, 'colorize'>,

@@ -617,6 +617,32 @@ t.describe('all', () => {
                 },
             },
         },
+        {
+            problem: 'an empty evaluation unit',
+            evaluations: {answer: {...answer, unit: ''}},
+        },
+        {
+            problem: 'an empty aggregate unit',
+            evaluations: {
+                answer: {
+                    ...answer,
+                    aggregates: [{...Measure.mean(), unit: ''}],
+                },
+            },
+        },
+        {
+            problem: 'an empty evaluation description',
+            evaluations: {answer: {...answer, description: ''}},
+        },
+        {
+            problem: 'an empty aggregate description',
+            evaluations: {
+                answer: {
+                    ...answer,
+                    aggregates: [Measure.mean({description: ''})],
+                },
+            },
+        },
     ])(
         'dies for $problem before consuming cases or aggregating',
         ({evaluations}) =>

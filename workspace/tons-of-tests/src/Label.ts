@@ -23,6 +23,7 @@ type Options = {
     /** Defaults to `POSITIVE` for `TP` and `TN`, `NEGATIVE` for `FP` and `FN`, else `NEUTRAL`. */
     readonly valence?: Valence;
     readonly name?: string;
+    readonly description?: string;
 };
 
 /**
@@ -34,10 +35,13 @@ export const count = ({
     label,
     valence = defaultValence(label),
     name = `count:${label}`,
+    ...options
 }: Options): Aggregate.Aggregate => ({
     ...Aggregate.make({
+        ...options,
         name,
         valence,
+        unit: null,
         initial: () => 0,
         step: (n, result) => (result.label === label ? n + 1 : n),
         finish: n => Option.some(n),
@@ -56,10 +60,13 @@ export const share = ({
     label,
     valence = defaultValence(label),
     name = `share:${label}`,
+    ...options
 }: Options): Aggregate.Aggregate => ({
     ...Aggregate.make({
+        ...options,
         name,
         valence,
+        unit: null,
         format: value => value.toFixed(2),
         initial: () => ({matching: 0, total: 0}),
         step: ({matching, total}, result) => ({

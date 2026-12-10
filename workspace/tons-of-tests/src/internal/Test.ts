@@ -63,12 +63,17 @@ const findEvaluationsProblem = (evaluations: unknown): string | undefined => {
     }
     const entries = Object.entries(evaluations as EvaluationsBound);
     if (entries.length === 0) return 'define at least one evaluation';
-    for (const [name, {aggregates}] of entries) {
+    for (const [name, {unit, description, aggregates}] of entries) {
         if (name.length === 0) return 'evaluation names must be non-empty';
         const evaluation = JSON.stringify(name);
         // `--evaluations` separates names with commas.
         if (name.includes(',')) {
             return `evaluation ${evaluation} must not contain a comma`;
+        }
+        // An empty unit would print a stray space after every value.
+        if (unit === '') return `evaluation ${evaluation} has an empty unit`;
+        if (description === '') {
+            return `evaluation ${evaluation} has an empty description`;
         }
         if (!Array.isArray(aggregates) || aggregates.length === 0) {
             return `evaluation ${evaluation} must define at least one aggregate`;
@@ -83,6 +88,12 @@ const findEvaluationsProblem = (evaluations: unknown): string | undefined => {
                 return `evaluation ${evaluation} uses aggregate name ${JSON.stringify(aggregate.name)} twice`;
             }
             names.add(aggregate.name);
+            if (aggregate.unit === '') {
+                return `evaluation ${evaluation} has aggregate ${JSON.stringify(aggregate.name)} with an empty unit`;
+            }
+            if (aggregate.description === '') {
+                return `evaluation ${evaluation} has aggregate ${JSON.stringify(aggregate.name)} with an empty description`;
+            }
             if (
                 aggregate.label === undefined ||
                 aggregate.valence === undefined
@@ -421,15 +432,29 @@ export const makeRunStats = <V extends EvaluationsBound, I = unknown>(suite: {
 }> =>
     Effect.map(checkEvaluations(suite), () => {
         const groups = Object.entries(suite.evaluations).map(
-            ([evaluation, {valence = NEUTRAL, aggregates}]) => ({
+            ([
                 evaluation,
+                {valence = NEUTRAL, unit, description, aggregates},
+            ]) => ({
+                evaluation,
+                ...(description === undefined ? {} : {description}),
                 cases: 0,
-                aggregates: aggregates.map(aggregate => ({
-                    name: aggregate.name,
-                    valence: aggregate.valence ?? valence,
-                    format: aggregate.format,
-                    fold: aggregate.start(),
-                })),
+                aggregates: aggregates.map(aggregate => {
+                    const aggregateUnit =
+                        aggregate.unit === null
+                            ? undefined
+                            : (aggregate.unit ?? unit);
+                    return {
+                        name: aggregate.name,
+                        valence: aggregate.valence ?? valence,
+                        ...(aggregate.description === undefined
+                            ? {}
+                            : {description: aggregate.description}),
+                        format: (value: number) =>
+                            aggregate.format(value, aggregateUnit),
+                        fold: aggregate.start(),
+                    };
+                }),
             }),
         );
         const byEvaluation = new Map(
@@ -447,9 +472,8 @@ export const makeRunStats = <V extends EvaluationsBound, I = unknown>(suite: {
                 for (const {fold} of group.aggregates) fold.step(result);
             },
             finish: () =>
-                groups.map(({evaluation, cases, aggregates}) => ({
-                    evaluation,
-                    cases,
+                groups.map(({aggregates, ...group}) => ({
+                    ...group,
                     aggregates: aggregates.map(({fold, ...aggregate}) => ({
                         ...aggregate,
                         value: fold.finish(),

@@ -15,13 +15,16 @@ export const makeClassify = internal.makeClassify;
 
 export type Classify<O, T> = (actual: O, expected: T) => Label;
 
+type Options = {readonly name?: string; readonly description?: string};
+
 const ratio = (
-    name: string,
+    options: Options & {readonly name: string},
     other: Extract<ConfusionLabel, 'FP' | 'FN'>,
 ): Aggregate.Aggregate =>
     Aggregate.make({
-        name,
+        ...options,
         valence: POSITIVE,
+        unit: null,
         format: value => value.toFixed(2),
         initial: () => ({tp: 0, other: 0}),
         step: (state, {label}) =>
@@ -40,7 +43,8 @@ const ratio = (
  */
 export const precision = ({
     name = 'precision',
-}: {readonly name?: string} = {}): Aggregate.Aggregate => ratio(name, 'FP');
+    ...options
+}: Options = {}): Aggregate.Aggregate => ratio({...options, name}, 'FP');
 
 /**
  * `TP / (TP + FN)`. Reads only `TP` and `FN`, so custom labels drop out.
@@ -48,4 +52,5 @@ export const precision = ({
  */
 export const recall = ({
     name = 'recall',
-}: {readonly name?: string} = {}): Aggregate.Aggregate => ratio(name, 'FN');
+    ...options
+}: Options = {}): Aggregate.Aggregate => ratio({...options, name}, 'FN');
