@@ -1,5 +1,16 @@
 # @creative-introvert/tons-of-tests-cli
 
+## 3.0.0-rc.9
+
+### Minor Changes
+
+- Feat: --group-by
+
+### Patch Changes
+
+- Updated dependencies
+  - @creative-introvert/tons-of-tests@3.0.0-rc.9
+
 ## 3.0.0-rc.8
 
 ### Minor Changes

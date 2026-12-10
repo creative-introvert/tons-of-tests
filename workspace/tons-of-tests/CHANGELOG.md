@@ -1,5 +1,11 @@
 # @creative-introvert/tons-of-tests
 
+## 3.0.0-rc.9
+
+### Minor Changes
+
+- Feat: --group-by
+
 ## 3.0.0-rc.8
 
 ### Minor Changes
