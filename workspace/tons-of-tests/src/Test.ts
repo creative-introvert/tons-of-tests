@@ -259,8 +259,24 @@ export type TestResultComparison<R extends TestResult = TestResult> =
     | {_tag: 'OnlyFrom'; from: R}
     | {_tag: 'OnlyTo'; to: R};
 
-/** The stats of one evaluation in one run. */
+/** The results that one STATS row covers. */
+export type ResultGroup =
+    | {readonly _tag: 'All'}
+    /** Cases without tags. */
+    | {readonly _tag: 'Untagged'}
+    | {readonly _tag: 'Tag'; readonly tag: string}
+    /** Sorted, without duplicates, at least one tag. */
+    | {readonly _tag: 'TagSet'; readonly tags: ReadonlyArray<string>};
+
+/**
+ * `tag`: one group per tag; a case counts in each of its tags' groups.
+ * `tag-set`: one group per exact set of tags; a case counts in one group.
+ */
+export type GroupBy = 'tag' | 'tag-set';
+
+/** The stats of one evaluation over one group of results in one run. */
 export type EvaluationStats = {
+    readonly group: ResultGroup;
     readonly evaluation: string;
     readonly description?: string;
     /** Results of this evaluation that passed the filter, one per case. */
@@ -309,17 +325,29 @@ export const execute = internal.execute;
 export const compareRuns = internal.compareRuns;
 /**
  * Computes each evaluation's aggregates over all matching results in a complete
- * cached run or snapshot, including unchanged results. Returns stats for each
- * evaluation of the suite, in declared order. An evaluation without results gets
- * `cases: 0`, and its aggregates finish from their initial state.
+ * cached run or snapshot, including unchanged results. Reads the run once and
+ * keeps no results. Groups results like `makeRunStats`, after `predicate` picks
+ * them. An evaluation without results gets `cases: 0`, and its aggregates
+ * finish from their initial state.
  * The suite's codecs must still read that run. Resolve a missing baseline before
  * calling; it differs from an empty run.
  */
 export const computeRunStats = internal.computeRunStats;
 /**
  * Builds evaluation stats while a run streams past. Calls `start` once per
- * aggregate per evaluation, so evaluations that share an `Aggregate` value keep
- * separate state. `add` accepts only results typed for one of the suite's
- * evaluations. Dies when the suite's evaluations are invalid.
+ * aggregate per evaluation per group, so evaluations and groups that share an
+ * `Aggregate` value keep separate state. `add` accepts only results typed for
+ * one of the suite's evaluations. Dies when the suite's evaluations are invalid.
+ *
+ * `finish` returns the `All` group first, then the other groups in the order
+ * their first result arrived. Each group lists every evaluation of the suite,
+ * in declared order. Without `groupBy`, `All` is the only group.
+ * With `groupBy`, cases without tags form an `Untagged` group.
+ *
+ * Group count: `tag` makes at most (distinct tags + 2) groups. `tag-set` makes
+ * at most (distinct tag sets + 2) groups, and never more than cases + 1.
+ * Aggregates that keep every measure, such as `Measure.median`, store each
+ * measure once per group it falls into: (1 + the case's tag count) times with
+ * `tag`, and 2 times with `tag-set`.
  */
 export const makeRunStats = internal.makeRunStats;

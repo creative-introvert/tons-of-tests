@@ -486,6 +486,40 @@ it.effect(
         }).pipe(Effect.scoped, Effect.provide(services)),
 );
 
+it.effect('groups each side of a diff by the tags saved with its run', () =>
+    Effect.gen(function* () {
+        const withTag = (tag: string) => ({
+            ...config,
+            testSuite: {
+                ...config.testSuite,
+                name: 'retagged',
+                testCases: [{input: 1, expected: 2, tags: [tag]}],
+            },
+        });
+        yield* prepareReport({
+            mode: 'summarize',
+            config: withTag('old'),
+            cached: false,
+        });
+        yield* _commit({config: withTag('old')});
+        const report = yield* prepareReport({
+            mode: 'diff',
+            config: withTag('new'),
+            cached: false,
+            groupBy: 'tag',
+        });
+        const groups = (stats: ReadonlyArray<PT.Test.EvaluationStats>) =>
+            stats.map(({group}) => group);
+        expect({
+            to: groups(report.toStats),
+            from: Option.map(report.fromStats, groups),
+        }).toEqual({
+            to: [{_tag: 'All'}, {_tag: 'Tag', tag: 'new'}],
+            from: Option.some([{_tag: 'All'}, {_tag: 'Tag', tag: 'old'}]),
+        });
+    }).pipe(Effect.scoped, Effect.provide(services)),
+);
+
 it.effect(
     'diff --labels shows only matching rows while aggregates include every result',
     () =>

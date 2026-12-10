@@ -10,6 +10,7 @@ import {Effect, Schema} from 'effect';
  *
  * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts summarize
  * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts summarize --cached --tags small
+ * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts stats --cached --group-by tag
  * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts stats --cached
  * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts diff --cached
  * direnv exec . pnpm exec tsx workspace/examples/src/with-cli/variants.ts commit

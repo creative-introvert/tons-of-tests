@@ -1250,6 +1250,68 @@ t.describe('saved run summaries', () => {
             }),
     );
 
+    t.it.effect.each([
+        {groupBy: undefined, groups: [[{_tag: 'All'}, 4, 4]]},
+        {
+            groupBy: 'tag',
+            groups: [
+                [{_tag: 'All'}, 4, 4],
+                [{_tag: 'Tag', tag: 'enterprise'}, 2, 2],
+                [{_tag: 'Tag', tag: 'de'}, 3, 3],
+                [{_tag: 'Tag', tag: 'smb'}, 1, 5],
+                [{_tag: 'Untagged'}, 1, 7],
+            ],
+        },
+        {
+            groupBy: 'tag-set',
+            groups: [
+                [{_tag: 'All'}, 4, 4],
+                [{_tag: 'TagSet', tags: ['de', 'enterprise']}, 2, 2],
+                [{_tag: 'TagSet', tags: ['de', 'smb']}, 1, 5],
+                [{_tag: 'Untagged'}, 1, 7],
+            ],
+        },
+    ] as const)('groups stats by $groupBy', ({groupBy, groups}) =>
+        Effect.gen(function* () {
+            const stats = yield* Test.makeRunStats(
+                {
+                    ...numberSuite,
+                    evaluations: {
+                        answer: {...answer, aggregates: [Measure.mean()]},
+                    },
+                },
+                {groupBy},
+            );
+            const cases: ReadonlyArray<[ReadonlyArray<string>, number]> = [
+                [['enterprise', 'de'], 1],
+                [['de', 'enterprise'], 3],
+                [['smb', 'de', 'de'], 5],
+                [[], 7],
+            ];
+            for (const [caseIndex, [tags, measure]] of cases.entries()) {
+                stats.add({
+                    ...mkResult({input: caseIndex, caseIndex}),
+                    evaluation: 'answer',
+                    tags,
+                    measure,
+                });
+            }
+            t.expect(
+                stats.finish().map(({group, cases, aggregates}) => ({
+                    group,
+                    cases,
+                    mean: aggregates[0].value,
+                })),
+            ).toEqual(
+                groups.map(([group, cases, mean]) => ({
+                    group,
+                    cases,
+                    mean: Option.some(mean),
+                })),
+            );
+        }),
+    );
+
     t.it.effect(
         'gives evaluations without results zero cases in an older run and in an empty run',
         () =>

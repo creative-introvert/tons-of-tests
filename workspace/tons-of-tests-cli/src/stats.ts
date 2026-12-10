@@ -12,6 +12,7 @@ import {
 import type {AppConfigShape} from './Config.js';
 import {
     aggregateFilterFlags,
+    groupBy,
     InvalidCommandOptions,
     matchesFilters,
     requireEvaluations,
@@ -48,12 +49,14 @@ export const collectRunStats = Effect.fn('Stats.runs')(function* <
     references,
     cached = false,
     variant,
+    groupBy,
     ...filters
 }: ResultFilters & {
     config: AppConfigShape<I, O, T, V, S>;
     references?: readonly RunReference[] | undefined;
     cached?: boolean | undefined;
     variant?: string | undefined;
+    groupBy?: PT.Test.GroupBy | undefined;
 }) {
     const {testSuite} = config;
     const suite: ReadableSuite<I> = testSuite;
@@ -69,6 +72,7 @@ export const collectRunStats = Effect.fn('Stats.runs')(function* <
             run,
             suite,
             predicate: result => matchesFilters(result, filters),
+            groupBy,
         }).pipe(
             Effect.map((stats): PT.Show.RunStats => ({
                 suite: run.suite,
@@ -127,9 +131,10 @@ export const stats = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
                     'Read saved variant baselines or run:<id> snapshots of this suite in display order, separated by commas. Runs no programs; cannot be combined with --variant or --cached.',
                 ),
             ),
+            groupBy,
             ...aggregateFilterFlags,
         },
-        ({runs, variant, cached, ...filters}) =>
+        ({runs, variant, cached, groupBy, ...filters}) =>
             Effect.gen(function* () {
                 yield* requireEvaluations(
                     config.testSuite,
@@ -149,6 +154,7 @@ export const stats = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
                     references: Option.getOrUndefined(runs),
                     variant: Option.getOrUndefined(variant),
                     cached: Option.getOrElse(cached, () => false),
+                    groupBy: Option.getOrUndefined(groupBy),
                     ...filters,
                 });
                 const stdio = yield* Stdio.Stdio;

@@ -8,8 +8,10 @@ import type {
     EvaluationsError,
     EvaluationsServices,
     EvaluationStats,
+    GroupBy,
     InferTestSuite,
     Program,
+    ResultGroup,
     SelectedProgram,
     TestCase,
     TestResult,
@@ -423,62 +425,115 @@ const executeSuite = <I, O, T, E, R>(
     );
 };
 
-export const makeRunStats = <V extends EvaluationsBound, I = unknown>(suite: {
-    readonly name: string;
-    readonly evaluations: V;
-}): Effect.Effect<{
+/** Groups of one result, besides `All`. Duplicate tags count once. */
+const groupsOf = (
+    tags: ReadonlyArray<string>,
+    groupBy: GroupBy,
+): ReadonlyArray<ResultGroup> => {
+    if (tags.length === 0) return [{_tag: 'Untagged'}];
+    const unique = [...new Set(tags)];
+    return groupBy === 'tag'
+        ? unique.map(tag => ({_tag: 'Tag', tag}))
+        : [{_tag: 'TagSet', tags: unique.toSorted()}];
+};
+
+export const makeRunStats = <V extends EvaluationsBound, I = unknown>(
+    suite: {
+        readonly name: string;
+        readonly evaluations: V;
+    },
+    {groupBy}: {readonly groupBy?: GroupBy | undefined} = {},
+): Effect.Effect<{
     readonly add: (result: TestResultOf<I, V>) => void;
     readonly finish: () => ReadonlyArray<EvaluationStats>;
 }> =>
     Effect.map(checkEvaluations(suite), () => {
-        const groups = Object.entries(suite.evaluations).map(
+        const setups = Object.entries(suite.evaluations).map(
             ([
                 evaluation,
                 {valence = NEUTRAL, unit, description, aggregates},
             ]) => ({
                 evaluation,
                 ...(description === undefined ? {} : {description}),
-                cases: 0,
                 aggregates: aggregates.map(aggregate => {
                     const aggregateUnit =
                         aggregate.unit === null
                             ? undefined
                             : (aggregate.unit ?? unit);
                     return {
-                        name: aggregate.name,
-                        valence: aggregate.valence ?? valence,
-                        ...(aggregate.description === undefined
-                            ? {}
-                            : {description: aggregate.description}),
-                        format: (value: number) =>
-                            aggregate.format(value, aggregateUnit),
-                        fold: aggregate.start(),
+                        stats: {
+                            name: aggregate.name,
+                            valence: aggregate.valence ?? valence,
+                            ...(aggregate.description === undefined
+                                ? {}
+                                : {description: aggregate.description}),
+                            format: (value: number) =>
+                                aggregate.format(value, aggregateUnit),
+                        },
+                        start: () => aggregate.start(),
                     };
                 }),
             }),
         );
-        const byEvaluation = new Map(
-            groups.map(group => [group.evaluation, group]),
-        );
+        const startGroup = (group: ResultGroup) => {
+            const evaluations = setups.map(({aggregates, ...setup}) => ({
+                ...setup,
+                cases: 0,
+                aggregates: aggregates.map(({stats, start}) => ({
+                    stats,
+                    fold: start(),
+                })),
+            }));
+            return {
+                group,
+                evaluations,
+                byEvaluation: new Map(
+                    evaluations.map(evaluation => [
+                        evaluation.evaluation,
+                        evaluation,
+                    ]),
+                ),
+            };
+        };
+        type Group = ReturnType<typeof startGroup>;
+        const step = (group: Group, result: TestResultOf<I, V>) => {
+            const evaluation = group.byEvaluation.get(result.evaluation);
+            if (evaluation === undefined) {
+                throw new Error(
+                    `${suite.name}: cannot aggregate a result of evaluation ${JSON.stringify(result.evaluation)}, which the suite does not define`,
+                );
+            }
+            evaluation.cases++;
+            for (const {fold} of evaluation.aggregates) fold.step(result);
+        };
+        const all = startGroup({_tag: 'All'});
+        // Keyed by `JSON.stringify(group)`. A `Map` keeps the order of first appearance.
+        const groups = new Map<string, Group>();
         return {
             add: result => {
-                const group = byEvaluation.get(result.evaluation);
-                if (group === undefined) {
-                    throw new Error(
-                        `${suite.name}: cannot aggregate a result of evaluation ${JSON.stringify(result.evaluation)}, which the suite does not define`,
-                    );
+                step(all, result);
+                if (groupBy === undefined) return;
+                for (const group of groupsOf(result.tags, groupBy)) {
+                    const key = JSON.stringify(group);
+                    let target = groups.get(key);
+                    if (target === undefined) {
+                        target = startGroup(group);
+                        groups.set(key, target);
+                    }
+                    step(target, result);
                 }
-                group.cases++;
-                for (const {fold} of group.aggregates) fold.step(result);
             },
             finish: () =>
-                groups.map(({aggregates, ...group}) => ({
-                    ...group,
-                    aggregates: aggregates.map(({fold, ...aggregate}) => ({
-                        ...aggregate,
-                        value: fold.finish(),
+                [all, ...groups.values()].flatMap(({group, evaluations}) =>
+                    evaluations.map(({aggregates, ...evaluation}) => ({
+                        ...evaluation,
+                        group,
+                        aggregates: aggregates.map(({stats, fold}) => ({
+                            ...stats,
+                            value: fold.finish(),
+                        })),
                     })),
-                })),
+                ),
         };
     });
 
@@ -619,14 +674,16 @@ export const computeRunStats = Effect.fnUntraced(function* <
     run,
     suite,
     predicate,
+    groupBy,
 }: {
     run: TestRun;
     suite: TestResultSchemas<I, V> & {readonly name: string};
     predicate?: (result: TestResultOf<I, V>) => boolean;
+    groupBy?: GroupBy | undefined;
 }) {
     const repository = yield* TestRepository;
     const saved = yield* requireComplete(repository, run);
-    const stats = yield* makeRunStats<V, I>(suite);
+    const stats = yield* makeRunStats<V, I>(suite, {groupBy});
     yield* repository.getTestResultsStream(saved, suite).pipe(
         Stream.runForEach(result =>
             Effect.sync(() => {

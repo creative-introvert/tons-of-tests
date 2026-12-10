@@ -91,6 +91,41 @@ it.effect(
         }).pipe(Effect.provide(services)),
 );
 
+it.effect('stats filters results before grouping them by tag', () =>
+    Effect.gen(function* () {
+        const config = {
+            snapshotPath: ':memory:',
+            testSuite: {
+                name: 'grouped',
+                schemas,
+                evaluations,
+                testCases: [
+                    {input: 1, expected: 1, tags: ['enterprise', 'de']},
+                    {input: 2, expected: 2, tags: ['smb', 'de']},
+                    {input: 3, expected: 3, tags: ['enterprise']},
+                ],
+                program: (input: number) => Effect.succeed(input),
+            },
+        };
+        const [row] = yield* collectRunStats({
+            config,
+            orTags: Option.some(['enterprise']),
+            groupBy: 'tag',
+        });
+        expect(
+            Option.map(row.stats, ({evaluations}) =>
+                evaluations.map(({group, cases}) => ({group, cases})),
+            ),
+        ).toEqual(
+            Option.some([
+                {group: {_tag: 'All'}, cases: 2},
+                {group: {_tag: 'Tag', tag: 'enterprise'}, cases: 2},
+                {group: {_tag: 'Tag', tag: 'de'}, cases: 1},
+            ]),
+        );
+    }).pipe(Effect.provide(services)),
+);
+
 it.effect(
     'executes only configured variants in order and keeps snapshots of removed variants available',
     () =>

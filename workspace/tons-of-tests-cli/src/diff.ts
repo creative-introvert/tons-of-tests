@@ -4,6 +4,7 @@ import {Console, Effect, Option, Schema, Stdio, Stream} from 'effect';
 
 import {type AppConfigShape} from './Config.js';
 import {
+    groupBy,
     InvalidCommandOptions,
     requireEvaluations,
     resultFilterFlags,
@@ -93,9 +94,10 @@ export const diff = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
                     'Use a saved variant baseline or run:<id> snapshot as the to side. Requires --from; cannot be combined with --variant or --cached.',
                 ),
             ),
+            groupBy,
             ...resultFilterFlags,
         },
-        ({exitOnDiff, cached, variant, from, to, ...filters}) =>
+        ({exitOnDiff, cached, variant, from, to, groupBy, ...filters}) =>
             Effect.gen(function* () {
                 yield* requireEvaluations(
                     config.testSuite,
@@ -125,6 +127,7 @@ export const diff = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
                             from.value,
                         ),
                         to: yield* resolveRun(config.testSuite.name, to.value),
+                        groupBy: Option.getOrUndefined(groupBy),
                         ...filters,
                     });
                     yield* Console.log('Snapshots');
@@ -141,6 +144,7 @@ export const diff = <I, O, T, V extends PT.Test.EvaluationsBound, S = never>(
                                 cached: Option.getOrElse(cached, () => false),
                                 variant: selected,
                                 mode: 'diff',
+                                groupBy: Option.getOrUndefined(groupBy),
                                 ...filters,
                             });
                             yield* Console.log(

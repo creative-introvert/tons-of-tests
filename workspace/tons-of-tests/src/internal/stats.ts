@@ -3,7 +3,7 @@ import {Option} from 'effect';
 
 import type {DisplayConfig} from '../DisplayConfig.js';
 import type {RunStats} from '../Show.js';
-import type {EvaluationStats} from '../Test.js';
+import type {EvaluationStats, ResultGroup} from '../Test.js';
 import {
     colorChange,
     showBorder,
@@ -112,9 +112,28 @@ const showLegend = (
           );
 };
 
+/** Parentheses mark groups that are not a tag. A tag set uses the `--all-tags` syntax. */
+const showGroup = (group: ResultGroup): string => {
+    switch (group._tag) {
+        case 'All':
+            return '(all)';
+        case 'Untagged':
+            return '(untagged)';
+        case 'Tag':
+            return group.tag;
+        case 'TagSet':
+            return group.tags.join(',');
+    }
+};
+
+/** Whether the table needs a `group` column. */
+const isGrouped = (stats: ReadonlyArray<EvaluationStats>): boolean =>
+    stats.some(({group}) => group._tag !== 'All');
+
 /**
- * One row per evaluation of one run. A LEGEND table follows when an evaluation
- * or aggregate has a description.
+ * One row per group per evaluation of one run, in list order. A `group` column
+ * comes first when some stats cover a group other than `All`. A LEGEND table
+ * follows when an evaluation or aggregate has a description.
  */
 export const showStats = ({
     stats,
@@ -124,12 +143,14 @@ export const showStats = ({
     displayConfig?: Partial<DisplayConfig> | undefined;
 }): string => {
     const names = aggregateNames(stats);
+    const grouped = isGrouped(stats);
     return (
         showTable(
             displayConfig,
             'STATS',
-            ['evaluation', 'cases', ...names],
+            [...(grouped ? ['group'] : []), 'evaluation', 'cases', ...names],
             stats.map(evaluation => [
+                ...(grouped ? [showGroup(evaluation.group)] : []),
                 evaluation.evaluation,
                 String(evaluation.cases),
                 ...aggregateCells(names, evaluation),
@@ -139,8 +160,10 @@ export const showStats = ({
 };
 
 /**
- * One row per evaluation per run. A variant without a baseline gets one row of `-`.
- * A LEGEND table follows when an evaluation or aggregate has a description.
+ * One row per group per evaluation per run. A variant without a baseline gets
+ * one row of `-`. A `group` column follows `status` when some stats cover a
+ * group other than `All`. A LEGEND table follows when an evaluation or
+ * aggregate has a description.
  */
 export const showRunStats = ({
     stats: runs,
@@ -153,6 +176,7 @@ export const showRunStats = ({
         Option.isSome(stats) ? stats.value.evaluations : [],
     );
     const names = aggregateNames(evaluations);
+    const grouped = isGrouped(evaluations);
     const table = showTable(
         displayConfig,
         'STATS',
@@ -162,6 +186,7 @@ export const showRunStats = ({
             'run',
             'source',
             'status',
+            ...(grouped ? ['group'] : []),
             'evaluation',
             'cases',
             ...names,
@@ -179,6 +204,7 @@ export const showRunStats = ({
                         '-',
                         source,
                         status,
+                        ...(grouped ? ['-'] : []),
                         '-',
                         '-',
                         ...names.map(() => '-'),
@@ -192,6 +218,7 @@ export const showRunStats = ({
                 run.store === 'snapshot' ? `run:${run.id}` : '-',
                 source,
                 status,
+                ...(grouped ? [showGroup(evaluation.group)] : []),
                 evaluation.evaluation,
                 String(evaluation.cases),
                 ...aggregateCells(names, evaluation),
@@ -202,8 +229,11 @@ export const showRunStats = ({
 };
 
 /**
- * One row per aggregate of each evaluation in `to`. `Δ` is `to - from`,
+ * One row per aggregate of each group and evaluation in `to`, matched with the
+ * same group and evaluation in `from`. Rows of groups found only in `from`
+ * come last, in `from` order, with `to` shown as `-`. `Δ` is `to - from`,
  * colored by the aggregate's valence. A missing side shows `-`, and so does `Δ`.
+ * A `group` column comes first when some stats cover a group other than `All`.
  * A LEGEND table for `to` follows when an evaluation or aggregate has a description.
  */
 export const showDiffStats = ({
@@ -216,56 +246,76 @@ export const showDiffStats = ({
     displayConfig?: Partial<DisplayConfig> | undefined;
 }): string => {
     const cfg = {...makeDefault(), ...displayConfig};
+    const fromStats = Option.getOrElse(from, () => []);
+    const grouped = isGrouped(to) || isGrouped(fromStats);
+    const key = ({group, evaluation}: EvaluationStats) =>
+        JSON.stringify([group, evaluation]);
+    const fromByKey = new Map(fromStats.map(stats => [key(stats), stats]));
+    const toKeys = new Set(to.map(key));
+    const show = (format: (value: number) => string) =>
+        Option.match({onNone: () => '-', onSome: format});
+    const prefix = ({group, evaluation}: EvaluationStats) => [
+        ...(grouped ? [showGroup(group)] : []),
+        evaluation,
+    ];
     const table = showTable(
         displayConfig,
         'STATS',
-        ['evaluation', 'aggregate', 'from', 'to', 'Δ'],
-        to.flatMap(toStats => {
-            const fromStats = Option.flatMap(from, stats =>
-                Option.fromNullishOr(
-                    stats.find(
-                        ({evaluation}) => evaluation === toStats.evaluation,
-                    ),
-                ),
-            );
-            return toStats.aggregates.map(aggregate => {
-                const fromValue = Option.flatMap(fromStats, ({aggregates}) =>
-                    Option.flatMap(
+        [
+            ...(grouped ? ['group'] : []),
+            'evaluation',
+            'aggregate',
+            'from',
+            'to',
+            'Δ',
+        ],
+        [
+            ...to.flatMap(toStats => {
+                const matched = fromByKey.get(key(toStats));
+                return toStats.aggregates.map(aggregate => {
+                    const fromValue = Option.flatMap(
                         Option.fromNullishOr(
-                            aggregates.find(
+                            matched?.aggregates.find(
                                 ({name}) => name === aggregate.name,
                             ),
                         ),
                         ({value}) => value,
-                    ),
-                );
-                const show = Option.match({
-                    onNone: () => '-',
-                    onSome: aggregate.format,
+                    );
+                    const delta = Option.zipWith(
+                        aggregate.value,
+                        fromValue,
+                        (a, b) => a - b,
+                    );
+                    return [
+                        ...prefix(toStats),
+                        aggregate.name,
+                        show(aggregate.format)(fromValue),
+                        show(aggregate.format)(aggregate.value),
+                        Option.match(delta, {
+                            onNone: () => '-',
+                            onSome: delta =>
+                                colorChange(
+                                    cfg,
+                                    delta,
+                                    aggregate.valence,
+                                    aggregate.format(delta),
+                                ),
+                        }),
+                    ];
                 });
-                const delta = Option.zipWith(
-                    aggregate.value,
-                    fromValue,
-                    (a, b) => a - b,
-                );
-                return [
-                    toStats.evaluation,
-                    aggregate.name,
-                    show(fromValue),
-                    show(aggregate.value),
-                    Option.match(delta, {
-                        onNone: () => '-',
-                        onSome: delta =>
-                            colorChange(
-                                cfg,
-                                delta,
-                                aggregate.valence,
-                                aggregate.format(delta),
-                            ),
-                    }),
-                ];
-            });
-        }),
+            }),
+            ...fromStats
+                .filter(stats => !toKeys.has(key(stats)))
+                .flatMap(stats =>
+                    stats.aggregates.map(aggregate => [
+                        ...prefix(stats),
+                        aggregate.name,
+                        show(aggregate.format)(aggregate.value),
+                        '-',
+                        '-',
+                    ]),
+                ),
+        ],
     );
     return table + showLegend(displayConfig, to);
 };

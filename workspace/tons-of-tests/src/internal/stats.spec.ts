@@ -8,7 +8,7 @@ import * as Measure from '../Measure.js';
 import * as Show from '../Show.js';
 import type {RunStats} from '../Show.js';
 import * as Test from '../Test.js';
-import type {EvaluationStats} from '../Test.js';
+import type {EvaluationStats, ResultGroup} from '../Test.js';
 import {NEGATIVE, NEUTRAL, POSITIVE, type Valence} from '../Valence.js';
 import {formatNumber} from './common.js';
 
@@ -24,6 +24,7 @@ it('shows one row per evaluation per run, with aggregate columns in declared ord
         precision: Option.Option<number>,
     ): EvaluationStats[] => [
         {
+            group: {_tag: 'All'},
             evaluation: 'ageError',
             cases: 3,
             aggregates: [
@@ -32,6 +33,7 @@ it('shows one row per evaluation per run, with aggregate columns in declared ord
             ],
         },
         {
+            group: {_tag: 'All'},
             evaluation: 'occupation',
             cases: 3,
             aggregates: [
@@ -114,6 +116,7 @@ it.each([
     ({valence, from, to, delta}) => {
         const stats = (value: number): EvaluationStats[] => [
             {
+                group: {_tag: 'All'},
                 evaluation: 'judge',
                 cases: 1,
                 aggregates: [aggregate('mean', Option.some(value), valence)],
@@ -135,6 +138,7 @@ it.each([
 
 const valueStats = (value: Option.Option<number>): EvaluationStats[] => [
     {
+        group: {_tag: 'All'},
         evaluation: 'judge',
         cases: 1,
         aggregates: [aggregate('mean', value, POSITIVE)],
@@ -168,11 +172,13 @@ it.each([
 it("matches each evaluation's own baseline when evaluations share an aggregate name", () => {
     const stats = (quality: number, latency: number): EvaluationStats[] => [
         {
+            group: {_tag: 'All'},
             evaluation: 'quality',
             cases: 1,
             aggregates: [aggregate('mean', Option.some(quality))],
         },
         {
+            group: {_tag: 'All'},
             evaluation: 'latency',
             cases: 1,
             aggregates: [aggregate('mean', Option.some(latency))],
@@ -187,6 +193,82 @@ it("matches each evaluation's own baseline when evaluations share an aggregate n
         ['latency', 'mean', '10', '30', '20'],
     ]);
 });
+
+/** Stats of one `judge` evaluation over `group`, with a `mean` of `value`. */
+const judge = (group: ResultGroup, value: number): EvaluationStats => ({
+    group,
+    evaluation: 'judge',
+    cases: 1,
+    aggregates: [aggregate('mean', Option.some(value))],
+});
+
+/** Data rows, without the title and header. */
+const dataRows = (output: string) => rows(output).slice(2);
+
+it('Show.stats labels each group in list order', () => {
+    const output = Show.stats({
+        stats: [
+            judge({_tag: 'All'}, 1),
+            judge({_tag: 'Tag', tag: 'de'}, 1),
+            judge({_tag: 'TagSet', tags: ['de', 'enterprise']}, 1),
+            judge({_tag: 'Untagged'}, 1),
+        ],
+    });
+    expect(dataRows(output).map(([group]) => group)).toEqual([
+        '(all)',
+        'de',
+        'de,enterprise',
+        '(untagged)',
+    ]);
+});
+
+it('Show.diffStats matches groups and lists groups found only in from last', () => {
+    const output = Show.diffStats({
+        from: Option.some([
+            judge({_tag: 'All'}, 1),
+            judge({_tag: 'Tag', tag: 'old'}, 4),
+        ]),
+        to: [judge({_tag: 'All'}, 2), judge({_tag: 'Tag', tag: 'new'}, 3)],
+    });
+    expect(dataRows(output)).toEqual([
+        ['(all)', 'judge', 'mean', '1', '2', '1'],
+        ['new', 'judge', 'mean', '-', '3', '-'],
+        ['old', 'judge', 'mean', '4', '-', '-'],
+    ]);
+});
+
+it.each<{group: ResultGroup; hasGroupColumn: boolean}>([
+    {group: {_tag: 'All'}, hasGroupColumn: false},
+    {group: {_tag: 'Untagged'}, hasGroupColumn: true},
+])(
+    'Show.runStats has a group column: $hasGroupColumn for $group._tag',
+    ({group, hasGroupColumn}) => {
+        const output = Show.runStats({
+            stats: [
+                {
+                    suite: 'suite',
+                    variant: 'A',
+                    source: 'cache',
+                    removed: false,
+                    stats: Option.some({
+                        run: {
+                            id: 1,
+                            suite: 'suite',
+                            variant: 'A',
+                            store: 'cache',
+                            state: 'Complete',
+                        },
+                        evaluations: [judge({_tag: 'All'}, 1), judge(group, 1)],
+                    }),
+                },
+            ],
+        });
+        const header = (rows(output)[1] ?? []).map(cell =>
+            colors.unstyle(cell).trim(),
+        );
+        expect(header.includes('group')).toBe(hasGroupColumn);
+    },
+);
 
 /** Stats of one `judge` evaluation after one `TP` result with `measure`. */
 const computeStats = Effect.fnUntraced(function* (
@@ -299,6 +381,7 @@ it.effect('shows from, to, and Δ with the format given to Aggregate.make', () =
 
 const describedStats: EvaluationStats[] = [
     {
+        group: {_tag: 'All'},
         evaluation: 'quality',
         description: 'How good the answer is.',
         cases: 1,
@@ -311,6 +394,7 @@ const describedStats: EvaluationStats[] = [
         ],
     },
     {
+        group: {_tag: 'All'},
         evaluation: 'latency',
         cases: 1,
         aggregates: [aggregate('mean', Option.some(2))],

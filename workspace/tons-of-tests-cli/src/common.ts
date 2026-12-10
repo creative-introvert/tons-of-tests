@@ -25,6 +25,13 @@ export const variant = Flag.String('variant').pipe(
     ),
 );
 
+export const groupBy = Flag.Literals('group-by', ['tag', 'tag-set']).pipe(
+    Flag.optional,
+    Flag.withDescription(
+        'Split STATS rows by case tag and add (all) and (untagged) rows. tag: one row per tag; a case with several tags counts in each. tag-set: one row per exact set of tags. Filters apply first. RESULTS rows are not grouped.',
+    ),
+);
+
 const ExactRunReference = Schema.String.check(
     Schema.makeFilter(
         value =>

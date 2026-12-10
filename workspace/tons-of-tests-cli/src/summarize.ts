@@ -5,6 +5,7 @@ import {Console, Effect, Option, Stdio, Stream} from 'effect';
 import {type AppConfigShape} from './Config.js';
 import {
     cached,
+    groupBy,
     requireEvaluations,
     resultFilterFlags,
     variant,
@@ -22,8 +23,8 @@ export const summarize = <
 ) =>
     Command.make(
         'summarize',
-        {cached, variant, ...resultFilterFlags},
-        options =>
+        {cached, variant, groupBy, ...resultFilterFlags},
+        ({groupBy, ...options}) =>
             Effect.gen(function* () {
                 yield* requireEvaluations(
                     config.testSuite,
@@ -38,6 +39,7 @@ export const summarize = <
                         const report = yield* prepareReport<I, O, T, V, S>({
                             ...options,
                             variant,
+                            groupBy: Option.getOrUndefined(groupBy),
                             config,
                             mode: 'summarize',
                         });

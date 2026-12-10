@@ -151,6 +151,7 @@ const prepareRunReport = Effect.fn('TestRun.savedReport')(function* <I>({
     from,
     to,
     mode,
+    groupBy,
     ...filters
 }: ResultFilters & {
     suite: ReadableSuite<I>;
@@ -158,6 +159,7 @@ const prepareRunReport = Effect.fn('TestRun.savedReport')(function* <I>({
     from: Option.Option<PT.TestRepository.TestRun>;
     to: PT.TestRepository.TestRun;
     mode: 'summarize' | 'diff';
+    groupBy?: PT.Test.GroupBy | undefined;
 }) {
     const repository = yield* PT.TestRepository.TestRepository;
     const comparisons: Stream.Stream<
@@ -174,7 +176,7 @@ const prepareRunReport = Effect.fn('TestRun.savedReport')(function* <I>({
         : repository
               .getTestResultsStream(to, suite)
               .pipe(Stream.map(to => ({_tag: 'OnlyTo' as const, to})));
-    const toStats = yield* PT.Test.makeRunStats(suite);
+    const toStats = yield* PT.Test.makeRunStats(suite, {groupBy});
     const aggregateFilters = {...filters, labels: Option.none()};
     const rows = comparisons.pipe(
         Stream.tap(row =>
@@ -230,6 +232,7 @@ const prepareRunReport = Effect.fn('TestRun.savedReport')(function* <I>({
                           suite,
                           predicate: result =>
                               matchesFilters(result, aggregateFilters),
+                          groupBy,
                       }),
                       filters.evaluations,
                   ),
@@ -254,14 +257,17 @@ export const prepareSavedReport = Effect.fn('TestRun.comparison')(function* <
     config,
     from,
     to,
+    groupBy,
     ...filters
 }: ResultFilters & {
     config: AppConfigShape<I, O, T, V, S>;
     from: PT.TestRepository.TestRun;
     to: PT.TestRepository.TestRun;
+    groupBy?: PT.Test.GroupBy | undefined;
 }) {
     return yield* prepareRunReport<I>({
         ...filters,
+        groupBy,
         suite: config.testSuite,
         displayConfig: config.displayConfig,
         from: Option.some(from),
@@ -285,12 +291,14 @@ export const prepareReport = Effect.fn('TestRun.report')(function* <
     cached,
     variant,
     mode,
+    groupBy,
     ...filters
 }: ResultFilters & {
     config: AppConfigShape<I, O, T, V, S>;
     cached: boolean;
     variant?: string | undefined;
     mode: 'summarize' | 'diff';
+    groupBy?: PT.Test.GroupBy | undefined;
 }) {
     const selected = yield* executeRun<I, O, T, V, S>({
         config,
@@ -306,6 +314,7 @@ export const prepareReport = Effect.fn('TestRun.report')(function* <
         from: baseline,
         to: selected.run,
         mode,
+        groupBy,
     });
     return {...report, reused: selected.reused, source: selected.source};
 });
